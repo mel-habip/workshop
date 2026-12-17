@@ -1,5 +1,5 @@
 // Hash router. Each screen module exports render(view, params).
-import { $, $$, closeSheet, toast } from './core.js';
+import { $, $$, closeSheet, toast, fun } from './core.js';
 
 const routes = {
   food: { tab: 'food', load: () => import('./food.js').then((m) => m.render) },
@@ -9,6 +9,7 @@ const routes = {
   exercises: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderLibrary) },
   routines: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderRoutines) },
   settings: { tab: 'settings', load: () => import('./settings.js').then((m) => m.render) },
+  trophies: { tab: null, load: () => import('./fun/trophies.js').then((m) => m.render) },
 };
 
 let renderToken = 0;
@@ -41,6 +42,7 @@ async function route() {
 
 window.addEventListener('hashchange', route);
 route();
+setTimeout(() => fun('boot'), 800); // gamification: retro badges, yesterday's recap, seasonal touches
 
 // A rest timer that was running before a reload shows up again on any screen.
 try {

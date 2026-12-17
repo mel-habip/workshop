@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { db, getSettings, saveSettings, DEFAULT_SETTINGS, photoDir } from './db.js';
 import { analyzeFood, hasCredentials, AiError } from './ai.js';
 import { registerGymRoutes } from './gym.js';
+import { registerFunRoutes } from './fun.js';
 import { registerAdminRoutes, startBackups } from './admin.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -368,6 +369,7 @@ route('PATCH', '/api/food/:id', patchFood);
 route('DELETE', '/api/food/:id', deleteFood);
 
 registerGymRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, optNum, str, obj, plain });
+registerFunRoutes(route, { bad, reqDate, obj });
 registerAdminRoutes(route, { HttpError, bad, reqDate, obj });
 
 function send(res, status, data) {

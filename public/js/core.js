@@ -138,3 +138,11 @@ export function healthClass(score) {
 export function navigate(hash) {
   location.hash = hash;
 }
+
+/**
+ * Gamification hook (public/js/fun/): celebrations, badges, little extras. Fire-and-forget: it loads
+ * lazily, never throws and never delays the caller. Delete this and its one-line calls to remove the feature.
+ */
+export function fun(event, ...args) {
+  return import('./fun/index.js').then((m) => m.on(event, ...args)).catch((err) => console.warn('fun:', err));
+}

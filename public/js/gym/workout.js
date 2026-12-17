@@ -2,7 +2,7 @@
 // warm-ups, rest timer, workout clock, time editing, routines and the finish summary.
 import {
   api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet,
-  todayStr, toDateStr, fmtDate, fmtNum, getSettings, navigate,
+  todayStr, toDateStr, fmtDate, fmtNum, getSettings, navigate, fun,
 } from '../core.js';
 import {
   ICON, REST_CHOICES, num, plural, setVolume, fmtVol, setText, prText, prBadge, backHeader,
@@ -353,7 +353,7 @@ async function logSet(st, exId, body, btn) {
   const card = cardOf(st, exId);
   const flash = $('[data-addset]', card);
   if (flash) { flash.classList.add('g-flash'); setTimeout(() => flash.classList.remove('g-flash'), 300); }
-  if (set.pr?.length) toast(`New PR · ${we.name}: ${prText(set.pr)}`);
+  if (set.pr?.length) fun('pr', { name: we.name, text: prText(set.pr), el: flash }); // celebration card replaces the old toast
   if (isOpen(st)) startRest(we.rest_seconds || st.settings.rest_seconds || 90, we.name, `#workout/${st.id}`);
 }
 
@@ -586,6 +586,7 @@ async function finishWorkout(st, btn) {
   stopRest();
   rebuild(st);
   openSummary(st, true);
+  fun('finish', { workoutId: st.id });
 }
 
 /** Finished in the last two hours: really reopen it (clock runs again, finishing stamps a new end time).

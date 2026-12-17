@@ -42,6 +42,8 @@ server/ai.js         analyzeFood({text, image}) -> items[]; records token cost i
 server/admin.js      Settings-tab backend: usage analytics, data overview, daily backups, exports, clean-up, about
 public/css/settings.css  Settings screen styles (collapsible sections, stats, month bars)
 server/exercises.js  Seed exercise library
+server/fun.js        Gamification: badges, levels/XP, weekly rhythm, celebration "moments"; registerFunRoutes(route, helpers)
+public/js/fun/       Gamification client (see "Fun / gamification"); public/css/fun.css its styles
 public/index.html    App shell: #view container + bottom tab bar
 public/css/app.css   Design tokens and shared components (see "Frontend conventions")
 public/css/food.css, gym.css   Feature-specific styles only
@@ -77,6 +79,9 @@ install.bat          The one thing Mel runs on the laptop
   wipes food, workouts, routines, body weight and AI usage first. Dev PC only; never run it on the laptop.
 - Mel's UI feedback: likes the dark, simple theme; wants it dense (little scrolling). Keep paddings
   tight and prefer inline layouts over stacked ones.
+- 2026-12-17: gamification added (see "Fun / gamification"). Tested in the in-app browser at 375 px against a
+  scratch server: quiet first-run awarding, protein goal, PR, finish + weekly goal, fast, level-up, trophy screen,
+  calm mode; migration run against a pre-change database (no rows lost). Vibration and real-phone feel not checked.
 - Ideas not built: undo on toasts (for accidental "log again" taps), habit tracker, supersets,
   plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
@@ -214,7 +219,8 @@ Overview and body weight:
 ## Frontend conventions
 
 - Screens are ES modules exporting `render(view, params)`; `view` is the `#view` element, already
-  emptied. `main.js` maps hashes: `#food`, `#gym`, `#workout/ID`, `#exercises`, `#exercise/ID`, `#routines`, `#settings`.
+  emptied. `main.js` maps hashes: `#food`, `#gym`, `#workout/ID`, `#exercises`, `#exercise/ID`, `#routines`, `#settings`,
+  `#trophies` (no tab of its own).
 - UI that must outlive a screen change (the gym rest timer bar) is appended to `<body>`, not `#view`, and keeps its state in
   `localStorage` as absolute timestamps; `main.js` re-imports `gym/rest.js` at startup when a timer is stored.
 - Import helpers from `./core.js`; do not re-implement fetch, escaping, toasts or sheets.
@@ -226,6 +232,42 @@ Overview and body weight:
 - Mobile first: design for a 360-430 px wide phone, thumb-reachable primary actions, 44 px minimum
   tap targets, numeric inputs use `inputmode="decimal"` or `"numeric"`.
 - No external fonts, CDNs or analytics. The app must work with only the home laptop reachable.
+
+## Fun / gamification
+
+Mel asked for badges, collections, celebrations and whimsy across food and gym ("go nuts, be creative", indie
+feel, any language). Hard rules: **no AI calls** (all copy is hand-written in code), nothing may block or slow
+logging (cards are small, non-modal, tap to dismiss), **no daily streaks and no shaming copy** (Mel trains a few
+times a week and fasts on purpose: rest days and fasted days never break anything), visual only (phone is on mute;
+a short vibration on big moments is the only non-visual thing), honour `prefers-reduced-motion`.
+
+- **Server, `server/fun.js`.** Everything is derived from real data on each request; only what cannot be derived is
+  stored. Tables (created at import, additive): `fun_badges(badge, tier, earned_at, seen, quiet)` (one row per earned
+  tier) and `fun_state(key, value JSON)` (`init`, `since`, `tz`, `level`, `moments` = celebration keys already shown,
+  `marks`/`counts` = client-reported toy events). 64 badges in `BADGES` (food, fasting, gym, body weight, general, and a
+  set of secret ones with riddles), each with tiers (Bronze..Unobtainium or a custom `ladder`), emoji art and flavour
+  text. First run awards everything already earned **quietly** (one "you already had N" card). XP comes from real
+  activity plus badge XP; level titles live in `LEVEL_TITLES`. "Rhythm" = 12-week dots for gym (weeks meeting the
+  weekly goal), food (5+ days logged or fasted) and fasting (any fast); runs only count weeks.
+- **API.** `POST /api/fun/check` body `{ today, tz, after: open|food|fast|pr|finish|weight, date?, workout_id? }` ->
+  `{ retro, badges, moments, level, quick, marks, counts, since }` (awards new badges; `moments` are one-off celebrations
+  such as protein goal hit, weekly goal hit, workout finished, recap of yesterday/last week, level-up; each fires once).
+  `GET /api/fun/trophies?today=` -> everything the trophy screen shows. `GET /api/fun/state?today=` -> small summary
+  (level, unseen count, quick stats). `POST /api/fun/seen` clears NEW tags. `POST /api/fun/mark` body `{ key, today, n? }`
+  records a toy event (`key` matches `^[a-z][a-z0-9_]{0,23}$`, max 60 keys, last 100 dates each).
+- **Client, `public/js/fun/`.** `index.js` (event entry: `on(event, ...)`, presents check results), `celebrate.js`
+  (canvas confetti scaled 1-3, cheer-card queue in `#fun-root`, calm mode), `lines.js` (all copy pools, no-repeat picker,
+  date/season taglines, "useless but true" stats), `whimsy.js` (rare random events, seasonal touches, small toys),
+  `trophies.js` (the `#trophies` screen: level orb, rhythm, stats, badge grid, badge sheet), `extras.js` (misc. extras).
+- **Hooks in other screens** are one line each via `fun(event, ...)` exported from `core.js` (lazy-imports the module,
+  never throws): `food.js` (`foodScreen`, `food` after save / log again, `fast`), `gym/workout.js` (`pr` replaces the old
+  PR toast, `finish` after the summary opens), `gym/home.js` (`gymScreen` adds the level chip, `weight`), `main.js` (`boot`).
+  Entry points to the trophy screen: the small level line at the bottom of Food and the trophy chip in the Gym header.
+- **Calm mode:** `prefers-reduced-motion` or `localStorage['fun.calm'] = '1'` (sets `html.fun-calm`): no confetti or
+  bouncing, cards and extras just fade. Dev console: `__fun.celebrate(level)`, `__fun.moment(kind, data)`, `__fun.badge(id)`,
+  `__fun.calm(bool)`, `__fun.clear()`.
+- Demo data from `seed-demo.js` earns ~40 badges on first run. It writes food `created_at` as local time without UTC
+  conversion, so time-of-day badges can be off in demo data only.
 
 ## Running it
 

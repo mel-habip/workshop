@@ -2,7 +2,7 @@
 // body weight, and the searchable history.
 import {
   api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet,
-  todayStr, addDays, fmtDate, fmtNum, getSettings, navigate,
+  todayStr, addDays, fmtDate, fmtNum, getSettings, navigate, fun,
 } from '../core.js';
 import { ICON, plural, fmtVol, setText, parseTs, workoutWhen, liveClock, STALE_MS } from './common.js';
 import { consistencyGrid, weekBars, sparkline, lineChart } from './charts.js';
@@ -53,6 +53,7 @@ export async function render(view) {
   if (next) next.onclick = () => startWorkout({ routine_id: ov.next_routine.id }, next);
   const bwCard = $('[data-bw]', view);
   if (bwCard) bwCard.onclick = () => openBodyWeightSheet(bw.entries || [], () => render(view));
+  fun('gymScreen', view);
 
   // History with filter and paging.
   const box = $('[data-history]', view);
@@ -254,6 +255,7 @@ function openBodyWeightSheet(initial, onChanged, alreadyChanged = false) {
       const saved = await attempt(() => api('PUT', `/api/bodyweight/${dateEl.value}`, { kg: v }));
       if (!saved) { e.currentTarget.disabled = false; return; }
       changed = true;
+      fun('weight');
       entries = [saved, ...entries.filter((x) => x.date !== saved.date)].sort((a, b) => b.date.localeCompare(a.date));
       toast('Saved');
       paint();

@@ -6,7 +6,7 @@
 // goes through esc() before it reaches innerHTML.
 import {
   api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet,
-  todayStr, addDays, parseDate, fmtDate, fmtNum, getSettings, healthClass,
+  todayStr, addDays, parseDate, fmtDate, fmtNum, getSettings, healthClass, fun,
 } from './core.js';
 
 const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
@@ -161,6 +161,7 @@ export async function render(view) {
   syncQuick();
   renderHeader();
   renderSummary();
+  fun('foodScreen', root);
   await refresh();
 }
 
@@ -531,6 +532,7 @@ async function setFasted(fasted) {
     const h = (u.history || []).find((d) => d.date === date);
     if (h) h.fasted = now && !entriesOf(h);
     toast(now ? 'Marked as a fasted day' : 'Fast mark removed');
+    fun('fast', { date, fasted: now });
   }
   renderSummary();
   renderEntries();
@@ -1033,6 +1035,7 @@ function afterSave(sheet, message) {
   if (sheet.isConnected) closeSheet();
   toast(message);
   refresh();
+  fun('food', { date: state.date });
 }
 
 function openReviewSheet(rawItems, draft) {
@@ -1129,6 +1132,7 @@ async function relog(idx, btn) {
   if (!res) return;
   toast(`Logged ${item.name} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(item.calories)} kcal`);
   refresh();
+  fun('food', { date: state.date, from: btn });
 }
 
 /* ---------- Barcode ---------- */

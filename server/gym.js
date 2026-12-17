@@ -99,7 +99,7 @@ function tx(fn) {
    weight, including bodyweight), distance (longest single set), minutes (longest single set). */
 export const e1rm = (w, r) => (w > 0 && r > 0 ? (r === 1 ? w : w * (1 + r / 30)) : 0);
 
-function computePrs(exerciseIds = null) {
+export function computePrs(exerciseIds = null) {
   const bySet = new Map();
   const byWorkout = new Map();
   if (exerciseIds && !exerciseIds.length) return { bySet, byWorkout };

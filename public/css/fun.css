@@ -1,0 +1,204 @@
+/* Gamification: celebration layer, cheer cards, little toys and the trophy screen (public/js/fun/). */
+
+/* ---------- Confetti and cheer cards (live in <body>, above everything) ---------- */
+.fun-confetti { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 40; pointer-events: none; }
+
+#fun-root {
+  position: fixed; left: 0; right: 0; top: calc(env(safe-area-inset-top) + 6px); z-index: 41;
+  display: flex; justify-content: center; padding: 0 var(--s3); pointer-events: none;
+}
+.fun-cheer {
+  pointer-events: auto; cursor: pointer; width: 100%; max-width: 520px;
+  display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3);
+  background: color-mix(in srgb, var(--surface-2) 94%, transparent); backdrop-filter: blur(10px);
+  border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  animation: fun-drop 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.25);
+  position: relative; overflow: hidden;
+}
+.fun-cheer.is-out { animation: fun-lift 0.22s ease-in forwards; }
+.fun-cheer.l2 { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.fun-cheer.l3 { border-color: var(--warn); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5), 0 0 0 1px color-mix(in srgb, var(--warn) 40%, transparent), 0 0 28px color-mix(in srgb, var(--warn) 30%, transparent); }
+.fun-cheer.l3::after, .fun-cheer.is-badge::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.14) 50%, transparent 65%);
+  transform: translateX(-100%); animation: fun-shine 1.6s 0.35s ease-in-out;
+}
+.fun-cheer.is-badge { border-color: var(--tier); }
+.fun-cheer-art {
+  flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 22px; background: var(--surface); border: 2px solid var(--border);
+}
+.fun-cheer.l2 .fun-cheer-art { border-color: var(--accent); }
+.fun-cheer.l3 .fun-cheer-art { border-color: var(--warn); animation: fun-pop 0.6s 0.2s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.fun-cheer.is-badge .fun-cheer-art { border-color: var(--tier); box-shadow: 0 0 14px color-mix(in srgb, var(--tier) 55%, transparent); }
+.fun-cheer-body { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.fun-cheer-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--tier, var(--accent)); }
+.fun-cheer-title { font-size: 15px; line-height: 1.2; }
+.fun-cheer-text { font-size: 13px; line-height: 1.3; color: var(--muted); }
+.fun-cheer.l1 .fun-cheer-text:only-child { color: var(--text); }
+
+@keyframes fun-drop { from { transform: translateY(-120%) scale(0.96); opacity: 0; } }
+@keyframes fun-lift { to { transform: translateY(-110%); opacity: 0; } }
+@keyframes fun-shine { to { transform: translateX(100%); } }
+@keyframes fun-pop { 0% { transform: scale(0.4) rotate(-20deg); } 70% { transform: scale(1.15) rotate(6deg); } 100% { transform: scale(1); } }
+
+/* Small one-off animations (wiggle() in celebrate.js) */
+.fun-anim-jelly { animation: fun-jelly 0.55s ease; }
+.fun-anim-boop { animation: fun-boop 0.32s ease; }
+.fun-anim-nudge { animation: fun-nudge 0.3s ease; }
+.fun-anim-spin { animation: fun-spin 0.9s cubic-bezier(0.3, 0.8, 0.4, 1); }
+@keyframes fun-jelly { 25% { transform: scale(1.12, 0.88); } 50% { transform: scale(0.92, 1.08); } 75% { transform: scale(1.04, 0.97); } }
+@keyframes fun-boop { 40% { transform: scale(0.86); } 75% { transform: scale(1.06); } }
+@keyframes fun-nudge { 40% { transform: translateX(3px); } }
+@keyframes fun-spin { from { transform: perspective(300px) rotateY(0); } to { transform: perspective(300px) rotateY(720deg); } }
+
+/* Snow, shooting star, golden flash */
+.fun-snow { position: fixed; inset: 0; z-index: 39; pointer-events: none; overflow: hidden; }
+.fun-snow i {
+  position: absolute; top: -20px; color: #e5edf7; font-style: normal;
+  animation: fun-fall var(--dur) linear var(--delay) forwards;
+}
+@keyframes fun-fall { to { transform: translate(var(--drift), 105dvh) rotate(200deg); } }
+.fun-star {
+  position: fixed; right: -60px; z-index: 42; width: 64px; height: 44px; padding: 0;
+  border: 0; background: none; cursor: pointer; animation: fun-streak 3.2s linear forwards;
+}
+.fun-star i {
+  position: absolute; right: 18px; top: 20px; width: 6px; height: 6px; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 8px 3px #fde68a, 0 0 18px 6px rgba(253, 230, 138, 0.45);
+}
+.fun-star i::after {
+  content: ''; position: absolute; left: 5px; top: 1px; width: 70px; height: 3px; border-radius: 3px;
+  background: linear-gradient(90deg, rgba(253, 230, 138, 0.9), transparent); transform-origin: 0 50%; transform: rotate(-18deg);
+}
+@keyframes fun-streak { from { transform: translate(0, 0); opacity: 0; } 8% { opacity: 1; } 85% { opacity: 1; } to { transform: translate(calc(-100vw - 80px), 120px); opacity: 0; } }
+.fun-golden {
+  position: fixed; inset: 0; z-index: 39; pointer-events: none;
+  background: radial-gradient(circle at 50% 40%, rgba(251, 191, 36, 0.28), transparent 60%);
+  animation: fun-goldfade 1.6s ease-out forwards;
+}
+@keyframes fun-goldfade { from { opacity: 0; } 20% { opacity: 1; } to { opacity: 0; } }
+
+/* ---------- Food screen footer and gym chip ---------- */
+.fun-foot {
+  display: flex; align-items: center; gap: var(--s2); min-height: 36px; padding: 0 var(--s1);
+  color: var(--muted); font-size: 12px; margin-top: calc(var(--s1) * -1);
+}
+.fun-foot-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic; }
+.fun-foot-go { font-size: 18px; line-height: 1; }
+.fun-foot [data-fun-level] { display: inline-flex; }
+.fun-mini-orb { width: 28px; height: 28px; flex: none; }
+.fun-mini-track { fill: var(--surface); stroke: var(--surface-2); stroke-width: 3; }
+.fun-mini-fill { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+.fun-mini-orb text { fill: var(--text); font-size: 13px; font-weight: 800; font-family: inherit; }
+.fun-chip { gap: 3px; padding: 0 10px; }
+
+/* ---------- Trophy screen ---------- */
+.fun-top { display: flex; align-items: center; gap: var(--s1); }
+.fun-back { margin-left: calc(var(--s2) * -1); color: var(--text); }
+
+.fun-level { display: flex; align-items: center; gap: var(--s3); }
+.fun-orb {
+  position: relative; flex: none; width: 84px; height: 84px; padding: 0; border: 0; background: none;
+  border-radius: 50%; cursor: pointer; touch-action: manipulation; -webkit-user-select: none; user-select: none;
+  transition: transform 0.9s ease, filter 0.9s ease;
+}
+.fun-orb-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.fun-orb-track { fill: none; stroke: var(--surface-2); stroke-width: 6; }
+.fun-orb-ring { fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: round; filter: drop-shadow(0 0 4px rgba(52, 211, 153, 0.55)); }
+.fun-orb-num { fill: #fff; font-size: 30px; font-weight: 800; font-family: inherit; paint-order: stroke; stroke: rgba(6, 42, 28, 0.35); stroke-width: 2px; }
+.fun-orb.is-holding { transform: scale(0.94); filter: brightness(1.15); }
+.fun-orb.is-charged { transform: scale(1.04); filter: brightness(1.35) saturate(1.3); animation: fun-hum 0.12s linear infinite; transition: none; }
+@keyframes fun-hum { 50% { transform: scale(1.04) translateX(1px); } }
+.fun-level-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.fun-rank { font-size: 19px; font-weight: 800; letter-spacing: -0.01em; line-height: 1.15; }
+.fun-xp { height: 7px; margin: 3px 0 1px; }
+.fun-xp > i { background: linear-gradient(90deg, var(--accent), #6ee7b7); }
+
+.fun-rhythm { display: flex; flex-direction: column; gap: var(--s1); }
+.fun-rhythm-row { display: grid; grid-template-columns: 78px 1fr 58px; align-items: center; gap: var(--s2); min-height: 26px; }
+.fun-rhythm-label { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.fun-dots { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; }
+.fun-dot { display: block; aspect-ratio: 1; max-width: 16px; border-radius: 50%; background: var(--surface-2); }
+.fun-dot.some { background: color-mix(in srgb, var(--accent) 22%, var(--surface-2)); }
+.fun-dot.met { background: var(--accent); box-shadow: 0 0 6px rgba(52, 211, 153, 0.4); }
+.fun-dot.now { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.fun-rhythm-run { text-align: right; font-weight: 700; font-size: 14px; line-height: 1.05; }
+.fun-rhythm-run small { display: block; font-size: 10px; font-weight: 500; color: var(--muted); }
+.fun-rhythm-note { font-size: 11px; line-height: 1.35; margin-top: 2px; }
+
+.fun-facts { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; cursor: pointer; }
+.fun-fact { font-size: 14px; line-height: 1.35; }
+.fun-facts-more { font-size: 11px; align-self: flex-end; }
+
+.fun-cats { margin-bottom: calc(var(--s1) * -1); }
+.fun-cats .chip { min-height: 32px; font-size: 13px; padding: 0 10px; }
+.fun-cat-n { opacity: 0.7; font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.fun-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: var(--s2) var(--s1); }
+.fun-coin {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: var(--s1) 2px; border: 0; background: none; cursor: pointer; min-width: 0;
+}
+.fun-coin-face {
+  width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--ring) 28%, var(--surface-2)), var(--surface) 75%);
+  border: 2.5px solid var(--ring);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--ring) 45%, #000), 0 0 12px color-mix(in srgb, var(--ring) 22%, transparent);
+}
+.fun-coin-art { font-size: 26px; line-height: 1; }
+.fun-coin-name {
+  font-size: 11px; line-height: 1.2; text-align: center; font-weight: 600;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 100%;
+}
+.fun-coin:active .fun-coin-face { transform: scale(0.94); }
+.fun-coin.is-locked .fun-coin-face { background: var(--surface); box-shadow: none; border-style: dashed; }
+.fun-coin.is-locked .fun-coin-art { filter: grayscale(1); opacity: 0.35; }
+.fun-coin.is-locked .fun-coin-name { color: var(--muted); font-weight: 500; }
+.fun-coin.is-secret.is-locked .fun-coin-art { opacity: 0.6; }
+.fun-coin.is-new::after {
+  content: 'NEW'; position: absolute; top: 0; right: 6px; padding: 1px 4px; border-radius: 6px;
+  font-size: 9px; font-weight: 800; letter-spacing: 0.04em; background: var(--warn); color: #241a02;
+  animation: fun-pop 0.6s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.fun-coin.is-new .fun-coin-face { animation: fun-glow 1.6s ease-in-out 3; }
+@keyframes fun-glow { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 45%, transparent), 0 0 18px color-mix(in srgb, var(--warn) 50%, transparent); } }
+.fun-pips { display: flex; gap: 3px; height: 5px; }
+.fun-pips i { width: 5px; height: 5px; border-radius: 50%; background: var(--surface-2); }
+.fun-pips i.on { background: var(--c); }
+.fun-coin-prog { width: 40px; height: 4px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.fun-coin-prog i { display: block; height: 100%; background: var(--muted); border-radius: inherit; }
+
+/* Badge detail sheet */
+.fun-badge-head { display: flex; align-items: center; gap: var(--s4); }
+.fun-big-coin {
+  flex: none; width: 84px; height: 84px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; padding: 0;
+  font-size: 42px; color: inherit;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--ring) 35%, var(--surface-2)), var(--surface) 75%);
+  border: 3px solid var(--ring);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--ring) 45%, #000), 0 0 22px color-mix(in srgb, var(--ring) 30%, transparent);
+}
+.fun-big-coin.is-locked { border-style: dashed; box-shadow: none; background: var(--surface-2); }
+.fun-big-coin.is-locked span { filter: grayscale(1); opacity: 0.4; }
+.fun-badge-name { font-size: 21px; font-weight: 800; letter-spacing: -0.01em; }
+.fun-flavour { font-size: 15px; line-height: 1.4; font-style: italic; color: var(--text); }
+.fun-tiers { display: flex; gap: var(--s1); }
+.fun-tier {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 2px;
+  border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+}
+.fun-tier b { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.fun-tier small { font-size: 10px; font-variant-numeric: tabular-nums; }
+.fun-tier.on { border-color: var(--c); color: var(--text); background: color-mix(in srgb, var(--c) 16%, var(--surface-2)); }
+.fun-tier.on b { color: var(--c); }
+.fun-next { display: flex; flex-direction: column; gap: var(--s1); }
+.fun-riddle { font-style: italic; }
+
+/* ---------- Reduced motion: no bouncing, no shimmer, cards just fade ---------- */
+.fun-calm .fun-cheer { animation: fade 0.2s; }
+.fun-calm .fun-cheer.is-out { animation: fun-fadeout 0.12s forwards; }
+.fun-calm .fun-cheer::after, .fun-calm .fun-cheer-art, .fun-calm .fun-coin.is-new::after, .fun-calm .fun-coin.is-new .fun-coin-face { animation: none !important; }
+.fun-calm .fun-orb, .fun-calm .fun-orb.is-charged { transition: none; animation: none; transform: none; }
+.fun-calm .fun-star { animation-duration: 6s; }
+@keyframes fun-fadeout { to { opacity: 0; } }
