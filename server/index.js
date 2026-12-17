@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { db, getSettings, saveSettings, DEFAULT_SETTINGS, photoDir } from './db.js';
 import { analyzeFood, hasCredentials, AiError } from './ai.js';
 import { registerGymRoutes } from './gym.js';
+import { registerAdminRoutes, startBackups } from './admin.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const MAX_BODY = 10 * 1024 * 1024;
@@ -87,6 +88,9 @@ function putSettings(body) {
   }
   if ('rest_seconds' in patch && (!Number.isInteger(patch.rest_seconds) || patch.rest_seconds < 10 || patch.rest_seconds > 900)) {
     throw bad('Rest time must be between 10 and 900 seconds.');
+  }
+  if ('ai_budget_month' in patch && (patch.ai_budget_month < 0 || patch.ai_budget_month > 1000)) {
+    throw bad('The monthly AI budget must be between $0 and $1000.');
   }
   return saveSettings(patch);
 }
@@ -364,6 +368,7 @@ route('PATCH', '/api/food/:id', patchFood);
 route('DELETE', '/api/food/:id', deleteFood);
 
 registerGymRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, optNum, str, obj, plain });
+registerAdminRoutes(route, { HttpError, bad, reqDate, obj });
 
 function send(res, status, data) {
   const body = JSON.stringify(data);
@@ -399,7 +404,11 @@ async function handleApi(req, res, url) {
   const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : undefined;
   const result = await r.handler({ params, query: url.searchParams, body });
   // Handlers return data, or [status, data] for creates.
-  if (Array.isArray(result)) send(res, result[0], result[1]);
+  if (result?.__raw) {
+    // File downloads (CSV, database): { __raw, headers, body: Buffer }
+    res.writeHead(200, { ...result.headers, 'Content-Length': result.body.length });
+    res.end(result.body);
+  } else if (Array.isArray(result)) send(res, result[0], result[1]);
   else send(res, 200, result);
 }
 
@@ -485,3 +494,4 @@ process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT) || 8787;
 server.listen(PORT, HOST, () => console.log(`Mel's Workshop running at http://${HOST}:${PORT}`));
+startBackups();

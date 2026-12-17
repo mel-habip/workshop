@@ -27,7 +27,13 @@ Double-click **update.bat**. (With a ZIP download, download a new ZIP and copy i
 
 ## Backing up
 
-Copy the whole `data` folder somewhere safe. It holds everything: the database (`workshop.db`) and your meal photos (`photos`).
+The app backs itself up: once a day it saves a copy of the database in `data\backups` (the newest 14 are kept). Settings -> Backups & export shows the last backup and has a "Back up now" button, plus downloads for CSVs and the database file. These backups cover the database only, not meal photos. For a full copy, also copy the `data\photos` folder, or the whole `data` folder.
+
+**How to restore:** stop the app, copy a file from `data\backups` over `data\workshop.db` (delete `workshop.db-wal` and `workshop.db-shm` next to it if present), then start it again by double-clicking update.bat.
+
+## AI spending limit
+
+Settings -> AI usage has a monthly budget (default $0.80). Once this month's AI cost reaches it, meal analysis pauses with a message until next month or until you raise the budget; manual logging keeps working.
 
 ## What it costs
 

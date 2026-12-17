@@ -1,5 +1,5 @@
 // Settings screen: daily goals and AI food-logging status. Units are fixed (kg, km) by design.
-import { api, esc, $, toast, attempt, getSettings, updateSettings, fmtNum } from './core.js';
+import { api, esc, $, $$, toast, attempt, getSettings, updateSettings, fmtNum, openSheet, closeSheet, todayStr } from './core.js';
 
 const GOALS = [
   { key: 'goal_calories', label: 'Calories (kcal)' },
@@ -23,12 +23,9 @@ export async function render(view) {
       <div id="gym-fields" class="stack"></div>
     </section>
 
-    <section class="card stack" id="ai-card">
-      <h2 class="subtitle">AI food logging</h2>
-      <div id="ai-body" class="stack"><p class="muted small">Checking status...</p></div>
-    </section>`;
+    <div id="admin" class="stack"><p class="muted small">Loading...</p></div>`;
 
-  await Promise.all([fillGoals(view), fillGym(view), fillStatus(view)]);
+  await Promise.all([fillGoals(view), fillGym(view), fillAdmin($('#admin', view))]);
 }
 
 /* ---------- Gym: weekly goal and default rest (saved on tap) ---------- */
@@ -102,45 +99,216 @@ async function fillGoals(view) {
   });
 }
 
-/* ---------- AI status and usage ---------- */
+/* ---------- Analytics, data, backups, clean-up, about ---------- */
 
-function formatCost(cost) {
-  const n = Number(cost ?? 0);
-  if (n > 0 && n < 0.01) return 'less than $0.01';
-  return `$${n.toFixed(2)}`;
+/** Money with fractions of a cent handled: fine=true shows "$0.0003", otherwise "less than $0.01". */
+function usd(n, fine = false) {
+  n = Number(n ?? 0);
+  if (n === 0) return '$0.00';
+  if (n >= 0.01) return `$${n.toFixed(2)}`;
+  if (fine) return n < 0.0001 ? 'under $0.0001' : `$${n.toFixed(4)}`;
+  return 'less than $0.01';
 }
 
-async function fillStatus(view) {
-  const body = $('#ai-body', view);
-  let status;
+function bytes(n) {
+  if (n < 1024) return `${n} B`;
+  const u = ['KB', 'MB', 'GB'];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${u[i]}`;
+}
+
+function when(iso) {
+  return iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never';
+}
+function duration(s) {
+  if (s < 90) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 90) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h} h ${m % 60} min` : `${Math.floor(h / 24)} d ${h % 24} h`;
+}
+const MONTH_INITIALS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+
+const section = (id, title, hint, body, open = false) => `
+  <details class="card sec" id="${id}"${open ? ' open' : ''}>
+    <summary><h2 class="subtitle">${esc(title)}</h2><span class="sec-hint">${esc(hint)}</span></summary>
+    <div class="sec-body">${body}</div>
+  </details>`;
+
+const kv = (rows) => `<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+const stat = (n, label) => `<div class="stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`;
+
+async function fillAdmin(root) {
+  let o;
   try {
-    status = await api('GET', '/api/status');
+    o = await api('GET', '/api/admin/overview');
   } catch (err) {
-    body.innerHTML = `<p class="small" style="color: var(--danger)">${esc(err.message)}</p>`;
+    root.innerHTML = `<p class="small" style="color: var(--danger)">${esc(err.message)}</p>`;
     return;
   }
+  // Keep which sections the user opened across repaints.
+  const opened = new Set($$('details[open]', root).map((d) => d.id));
+  const first = root.dataset.painted !== '1';
+  root.dataset.painted = '1';
+  const isOpen = (id) => (first ? id === 'sec-ai' : opened.has(id));
 
-  const ready = status.ai_ready === true;
-  const usage = status.usage ?? {};
-  body.innerHTML = `
-    <div class="row between">
-      <span>Status</span>
-      <span class="badge ${ready ? 'good' : 'bad'}">${ready ? 'Ready' : 'Not set up'}</span>
+  const u = o.usage;
+  const d = o.data;
+  const b = o.backups;
+  const a = o.about;
+  const pct = u.month.budget_usd > 0 ? Math.min(100, (u.month.cost_usd / u.month.budget_usd) * 100) : 100;
+  const barColor = pct >= 100 ? 'var(--danger)' : pct >= 75 ? 'var(--warn)' : 'var(--accent)';
+  const maxCost = Math.max(...u.months.map((m) => m.cost_usd), 1e-9);
+  const curKey = u.month.key;
+
+  const ai = `
+    <div class="row between"><span>${esc(new Date(`${curKey}-15T12:00:00`).toLocaleDateString(undefined, { month: 'long' }))}: ${esc(u.month.calls)} ${u.month.calls === 1 ? 'call' : 'calls'}, ${esc(usd(u.month.cost_usd))}</span>
+      <span class="budget-row"><span class="muted small">of $</span>
+        <input class="input num" id="budget" type="number" inputmode="decimal" min="0" step="0.05" value="${esc(u.month.budget_usd)}" aria-label="Monthly AI budget in dollars">
+        <button class="btn" id="save-budget">Save</button></span></div>
+    <div class="bar" style="--pct:${pct};--bar-color:${barColor}"><i></i></div>
+    ${pct >= 100 ? `<p class="small" style="color:var(--danger)">Budget used up: AI food logging is paused until next month or a higher budget. Manual logging still works.</p>` : ''}
+    <div class="months" role="img" aria-label="AI cost by month, last 12 months">${u.months.map((m) => `
+      <div class="${m.month === curKey ? 'now' : ''}" title="${esc(m.month)}: ${esc(usd(m.cost_usd))}, ${esc(m.calls)} calls"><i style="--pct:${(m.cost_usd / maxCost) * 100}"></i></div>`).join('')}</div>
+    <div class="month-labels">${u.months.map((m) => `<span>${MONTH_INITIALS[Number(m.month.slice(5)) - 1]}</span>`).join('')}</div>
+    ${kv([
+      ['Average per analysis', u.total_calls ? usd(u.avg_cost_usd, true) : 'no calls yet'],
+      [`${u.year.year} so far`, `${usd(u.year.cost_usd)}, ${fmtNum(u.year.calls, 0)} calls`],
+      [`${u.year.year} projected`, `${usd(u.year.projected_usd)} (goal: under $10)`],
+      ['Status', a.ai_key_set ? `Ready, ${a.model}` : 'No API key on the server'],
+    ])}`;
+
+  const data = `
+    <div class="stats">
+      ${stat(fmtNum(d.food_entries, 0), 'food entries')}${stat(fmtNum(d.days_logged, 0), 'days logged')}${stat(fmtNum(d.fasted_days, 0), 'fasted days')}
+      ${stat(fmtNum(d.workouts, 0), 'workouts')}${stat(fmtNum(d.sets, 0), 'sets')}${stat(fmtNum(d.exercises, 0), 'exercises')}
+      ${stat(fmtNum(d.routines, 0), 'routines')}${stat(fmtNum(d.body_weight_entries, 0), 'weigh-ins')}${stat(fmtNum(d.photos, 0), 'photos')}
     </div>
-    ${ready ? '' : `
-      <p class="small muted">The API key has not been added on the server yet. Re-running install.bat on the
-      laptop will ask for it.</p>`}
-    <div class="row between">
-      <span>Model</span>
-      <span class="num small">${esc(status.model ?? 'Unknown')}</span>
+    ${kv([
+      ['First entry', d.first_entry ?? 'none yet'],
+      ['Database', bytes(d.db_bytes)],
+      ['Photos folder', `${bytes(d.photos_bytes)} (${d.photo_files} files)`],
+    ])}`;
+
+  const backups = `
+    ${kv([
+      ['Last backup', when(b.last_at)],
+      ['Backups kept', `${b.count} (newest ${b.keep} daily), ${bytes(b.total_bytes)}`],
+    ])}
+    <p class="small muted">The server makes one automatically each day. Backups cover the database only, not photos.</p>
+    <button class="btn btn-block" id="backup-now">Back up now</button>
+    <div class="dl-grid">
+      <a class="btn" href="/api/export/food.csv" download>Food CSV</a>
+      <a class="btn" href="/api/export/workouts.csv" download>Workouts CSV</a>
+      <a class="btn" href="/api/export/bodyweight.csv" download>Body weight CSV</a>
+      <a class="btn" href="/api/export/database" download>Database file</a>
+    </div>`;
+
+  const today = todayStr();
+  const cleanup = `
+    <p class="small muted">Delete a date range for good. A backup is taken automatically first.</p>
+    <div class="range">
+      <label class="field"><span>From</span><input class="input" type="date" id="cl-from" max="${today}"></label>
+      <label class="field"><span>To</span><input class="input" type="date" id="cl-to" max="${today}"></label>
     </div>
-    <div class="row between">
-      <span>Calls in ${esc(usage.year ?? new Date().getUTCFullYear())}</span>
-      <span class="num">${esc(fmtNum(usage.calls ?? 0, 0))}</span>
-    </div>
-    <div class="row between">
-      <span>Cost in ${esc(usage.year ?? new Date().getUTCFullYear())}</span>
-      <span class="num">${esc(formatCost(usage.cost_usd))}</span>
-    </div>
-    <p class="small muted">Target: stay under $10 a year.</p>`;
+    <label class="check"><input type="checkbox" id="cl-food" checked> Food entries (and their photos)</label>
+    <label class="check"><input type="checkbox" id="cl-workouts" checked> Workouts and sets</label>
+    <label class="check"><input type="checkbox" id="cl-fasted"> Fasted-day marks</label>
+    <button class="btn btn-danger btn-block" id="cl-preview">Preview</button>
+    <div id="cl-result" class="stack"></div>`;
+
+  const about = kv([
+    ['App version', a.version],
+    ['Node', a.node],
+    ['Server up for', duration(a.uptime_s)],
+    ['Started', when(a.started_at)],
+    ['AI model', a.model],
+    ['API key', a.ai_key_set ? 'configured' : 'not set'],
+  ]);
+
+  root.innerHTML = [
+    section('sec-ai', 'AI usage', `${usd(u.month.cost_usd)} of ${usd(u.month.budget_usd)} this month`, ai, isOpen('sec-ai')),
+    section('sec-data', 'Data', `${fmtNum(d.food_entries, 0)} meals, ${fmtNum(d.workouts, 0)} workouts`, data, isOpen('sec-data')),
+    section('sec-backup', 'Backups & export', `last ${when(b.last_at)}`, backups, isOpen('sec-backup')),
+    section('sec-clean', 'Clean-up', '', cleanup, isOpen('sec-clean')),
+    section('sec-about', 'About', `v${a.version}`, about, isOpen('sec-about')),
+  ].join('');
+
+  const refresh = () => fillAdmin(root);
+
+  $('#save-budget', root).onclick = () => attempt(async () => {
+    const v = Number($('#budget', root).value);
+    if ($('#budget', root).value.trim() === '' || !Number.isFinite(v) || v < 0) throw new Error('Enter a budget of $0 or more.');
+    await updateSettings({ ai_budget_month: v });
+    toast('Budget saved');
+    await refresh();
+  });
+
+  $('#backup-now', root).onclick = () => attempt(async () => {
+    await api('PUT', '/api/admin/backup');
+    toast('Backup saved');
+    await refresh();
+  });
+
+  wireCleanup(root, refresh);
+}
+
+function wireCleanup(root, refresh) {
+  const out = $('#cl-result', root);
+  const read = () => {
+    const from = $('#cl-from', root).value;
+    const to = $('#cl-to', root).value;
+    if (!from || !to) throw new Error('Pick a start and an end date.');
+    const body = {
+      from, to,
+      food: $('#cl-food', root).checked,
+      workouts: $('#cl-workouts', root).checked,
+      fasted: $('#cl-fasted', root).checked,
+    };
+    if (!body.food && !body.workouts && !body.fasted) throw new Error('Tick what to delete.');
+    return body;
+  };
+  const plural = (n, one, many) => `${fmtNum(n, 0)} ${n === 1 ? one : many}`;
+
+  $('#cl-preview', root).onclick = () => attempt(async () => {
+    const body = read();
+    const p = await api('POST', '/api/admin/cleanup/preview', body);
+    const parts = [];
+    if (body.food) parts.push(plural(p.food_entries, 'food entry', 'food entries'));
+    if (body.workouts) parts.push(`${plural(p.workouts, 'workout', 'workouts')} (${plural(p.sets, 'set', 'sets')})`);
+    if (body.fasted) parts.push(plural(p.fasted_days, 'fasted-day mark', 'fasted-day marks'));
+    const extra = body.food && p.photos ? ` and ${plural(p.photos, 'photo', 'photos')}` : '';
+    const nothing = !p.food_entries && !p.workouts && !p.fasted_days;
+    out.innerHTML = `
+      <div class="${nothing ? 'muted small' : 'warnbox'}">${nothing ? 'Nothing in that range.' : `This will delete ${esc(parts.join(' and '))}${esc(extra)}.`}</div>
+      ${nothing ? '' : '<button class="btn btn-danger btn-block" id="cl-go">Delete...</button>'}`;
+    const go = $('#cl-go', out);
+    if (go) go.onclick = () => confirmDelete(body, parts.join(' and ') + extra, refresh);
+  });
+  // Any change to the inputs invalidates the preview.
+  for (const el of $$('input', $('#sec-clean', root))) el.addEventListener('input', () => { out.innerHTML = ''; });
+}
+
+function confirmDelete(body, summary, refresh) {
+  const sheet = openSheet(`
+    <h2 class="title">Delete for good?</h2>
+    <p>This will delete ${esc(summary)} from ${esc(body.from)} to ${esc(body.to)}. A backup is taken first, but there is no undo in the app.</p>
+    <label class="field"><span>Type DELETE to confirm</span>
+      <input class="input" id="del-word" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+    <div class="row">
+      <button class="btn grow" data-no>Cancel</button>
+      <button class="btn grow btn-danger" data-yes disabled>Delete</button>
+    </div>`);
+  const word = $('#del-word', sheet);
+  const yes = $('[data-yes]', sheet);
+  word.oninput = () => { yes.disabled = word.value !== 'DELETE'; };
+  $('[data-no]', sheet).onclick = closeSheet;
+  yes.onclick = () => attempt(async () => {
+    const r = await api('POST', '/api/admin/cleanup', { ...body, confirm: word.value });
+    closeSheet();
+    toast(`Deleted. Safety backup: ${r.backup}`);
+    await refresh();
+  });
 }

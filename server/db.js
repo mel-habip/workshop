@@ -150,6 +150,7 @@ export const DEFAULT_SETTINGS = {
   goal_fat: 70,
   weekly_goal: 4,   // gym: workouts per week
   rest_seconds: 90, // gym: default rest timer
+  ai_budget_month: 0.8, // USD: food analysis is refused once this calendar month's AI cost reaches it
 };
 
 // Units are fixed by Mel's decision (2026-12-17): kilograms and kilometres, not configurable.

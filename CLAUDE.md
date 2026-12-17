@@ -38,7 +38,9 @@ server/index.js      HTTP server: static files + JSON API (the contract below), 
 server/gym.js        Gym API handlers (exercises, workouts, sets, routines, PRs, overview, body weight);
                      index.js calls registerGymRoutes(route, helpers)
 server/db.js         Schema + in-place migrations, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
-server/ai.js         analyzeFood({text, image}) -> items[]; records token cost in ai_usage
+server/ai.js         analyzeFood({text, image}) -> items[]; records token cost in ai_usage; enforces the monthly budget
+server/admin.js      Settings-tab backend: usage analytics, data overview, daily backups, exports, clean-up, about
+public/css/settings.css  Settings screen styles (collapsible sections, stats, month bars)
 server/exercises.js  Seed exercise library
 public/index.html    App shell: #view container + bottom tab bar
 public/css/app.css   Design tokens and shared components (see "Frontend conventions")
@@ -104,6 +106,21 @@ shown to Mel as-is in a toast, so write it for a person.
   (`weekly_goal`: gym workouts per week, default 4, whole number 1-14; `rest_seconds`: default rest timer, default 90, 10-900)
 - `PUT /api/settings` body: any subset of those keys -> the full settings object
 - `GET /api/status` -> `{ ai_ready: bool, model, usage: { year, calls, cost_usd } }` (usage for the current calendar year, UTC)
+- Settings also holds `ai_budget_month` (USD, default 0.80, 0-1000). `analyzeFood` (checked first, before the API-key check)
+  refuses with 429 "This month's AI budget is used up. Raise it in Settings or log manually." once the current UTC calendar
+  month's `ai_usage` cost has reached the budget. Never remove this guard; it is what keeps the year under $10.
+
+### Admin (Settings tab, `server/admin.js`)
+- `GET /api/admin/overview` -> `{ usage: { month: {key, calls, cost_usd, budget_usd}, months: [12 x {month, calls, cost_usd}], year: {year, calls, cost_usd, projected_usd}, avg_cost_usd, total_calls }, data: { counts, first_entry, db_bytes, photos_bytes, photo_files }, backups: { count, daily_count, last_at, last_name, keep, total_bytes }, about: { version, node, uptime_s, started_at, model, ai_key_set } }`. Projected = year-to-date cost / day of year x days in year. No key material is ever returned.
+- `PUT /api/admin/backup` -> `{ ok, name }` snapshot now; `GET /api/admin/backups` -> `{ backups: [{ name, bytes, at, kind }] }`.
+  Backups are `VACUUM INTO` snapshots in `data/backups/workshop-YYYY-MM-DD.db` (server local date). The server checks at startup and every
+  30 min and writes today's if missing; keeps the newest 14 daily files (and 5 `...-preclean.db` safety copies). Database only, not photos.
+  There is deliberately no restore in the app (README explains the manual restore).
+- `GET /api/export/food.csv | workouts.csv | bodyweight.csv | database` -> downloads (CSV is UTF-8 with BOM, CRLF, quoted, text starting with `= + - @` is prefixed with `'`).
+  Handlers return `{ __raw: true, headers, body: Buffer }` for non-JSON responses; `index.js` sends them as-is.
+- `POST /api/admin/cleanup/preview` body `{ from, to, food?, workouts?, fasted? }` (dates `YYYY-MM-DD`, inclusive) -> counts
+  `{ food_entries, workouts, sets, fasted_days, photos }`. `POST /api/admin/cleanup` same body plus `confirm: "DELETE"` takes a
+  pre-cleanup backup, deletes, removes photo files no longer referenced, returns `{ ok, backup, deleted }`.
 
 ### Food
 A food **item** (not yet saved): `{ name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note }`.

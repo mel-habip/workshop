@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import { db } from './db.js';
+import { db, getSettings } from './db.js';
 
 // Claude Haiku 5.5 list price, USD per million tokens (prompts under 100K tokens).
 const PRICE_IN = 0.1;
@@ -39,7 +39,21 @@ export class AiError extends Error {
   }
 }
 
+/** This calendar month's (UTC) recorded AI cost against the monthly budget from Settings. */
+export function monthlySpend() {
+  const month = new Date().toISOString().slice(0, 7);
+  const u = db.prepare(
+    `SELECT COUNT(*) AS calls, COALESCE(SUM(cost_usd), 0) AS cost_usd FROM ai_usage WHERE strftime('%Y-%m', created_at) = ?`,
+  ).get(month);
+  return { month, calls: u.calls, cost_usd: u.cost_usd, budget: getSettings().ai_budget_month };
+}
+
 export async function analyzeFood({ text, image }) {
+  // Spending guard first, so it holds even before a key is configured. Never lets a month overrun.
+  const spend = monthlySpend();
+  if (spend.cost_usd >= spend.budget) {
+    throw new AiError("This month's AI budget is used up. Raise it in Settings or log manually.", 429);
+  }
   if (!hasCredentials()) {
     throw new AiError('No Anthropic API key is set on the server. Add ANTHROPIC_API_KEY to the .env file and restart.', 503);
   }
