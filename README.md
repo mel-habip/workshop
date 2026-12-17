@@ -4,12 +4,16 @@ A private app that runs on your own laptop and that you use from your phone.
 
 - **Food tracker**: type, photo or barcode a meal; it logs calories, protein, carbs, fat and a healthiness score.
 - **Gym tracker**: log every workout as sets of weight x reps (or minutes/distance for cardio).
+- **Pip**: a chat assistant that knows your food and workouts, answers questions about them and logs things for you.
+- **Trophies**: badges, levels and small celebrations.
 - **Habit tracker**: planned, not built yet.
+
+Setting it up for the first time? Follow **LAUNCH.md**, a step-by-step checklist.
 
 ## What you need
 
 - The always-on Windows laptop (plugged in).
-- An Anthropic API key (for AI food logging; optional, everything else works without it).
+- An Anthropic API key (for the AI features: food analysis, Pip, gym helpers; optional, manual logging works without it).
 - A free Tailscale account (the installer sets up Tailscale for you).
 - An Android phone.
 
@@ -37,7 +41,7 @@ Settings -> AI usage has a monthly budget (default $0.80). Once this month's AI 
 
 ## What it costs
 
-Food analysis uses Claude Haiku: a fraction of a cent per logged meal, a few dollars a year at most. Barcode scans and re-logging a food you have eaten before are free. Tailscale and everything else is free.
+The AI features use Claude Haiku: a fraction of a cent per logged meal or chat message. The monthly cap in Settings keeps a year under $10. Barcode scans and re-logging a food you have eaten before are free. Tailscale and everything else is free.
 
 ## Troubleshooting
 
