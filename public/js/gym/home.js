@@ -6,18 +6,22 @@ import {
 } from '../core.js';
 import { ICON, plural, fmtVol, setText, parseTs, workoutWhen, liveClock, STALE_MS } from './common.js';
 import { consistencyGrid, weekBars, sparkline, lineChart } from './charts.js';
+import { openVoiceLog } from './voice.js';
+import { openCoach } from './coach.js';
+import { MIC_ICON } from '../dictate.js';
 
 const HISTORY_PAGE = 15;
 
 export async function render(view) {
   view.innerHTML = '<div class="row"><div class="spinner muted"></div></div>';
   const today = todayStr();
-  const [, wl, ov, bw, rl] = await Promise.all([
+  const [, wl, ov, bw, rl, coach] = await Promise.all([
     getSettings(),
     api('GET', '/api/workouts'),
     api('GET', `/api/gym/overview?today=${today}`),
     api('GET', '/api/bodyweight'),
     api('GET', '/api/routines'),
+    api('GET', '/api/gym/coach').catch(() => null), // the cached review only: never calls the AI
   ]);
   const workouts = wl.workouts || [];
   const routines = rl.routines || [];
@@ -35,12 +39,13 @@ export async function render(view) {
     ${openFresh ? '' : `<button class="btn btn-primary btn-block g-start" data-start>Start workout</button>`}
     ${!openFresh && ov.next_routine ? nextRow(ov.next_routine) : ''}
     ${weekCard(ov, today)}
+    ${coachRow(coach, workouts.length)}
     ${lastCard(lastDone, ov.recent_prs)}
     ${muscleCard(ov.muscles)}
     ${bodyWeightCard(bw.entries || [])}
-    <div class="row between g-hist-head">
-      <div class="subtitle">History</div>
-      <span class="muted small">${plural(workouts.length, 'workout')}</span>
+    <div class="row g-hist-head">
+      <div class="subtitle grow">History <span class="g-hist-n">· ${workouts.length}</span></div>
+      <button class="btn btn-ghost g-past" data-past>${MIC_ICON} Log a past workout</button>
     </div>
     ${workouts.length > 8 ? `<div class="g-searchwrap">${ICON.search}<input class="input g-hist-q" data-q type="search" placeholder="Filter by name or exercise" aria-label="Filter history"></div>` : ''}
     <div data-history></div>`;
@@ -53,6 +58,9 @@ export async function render(view) {
   if (next) next.onclick = () => startWorkout({ routine_id: ov.next_routine.id }, next);
   const bwCard = $('[data-bw]', view);
   if (bwCard) bwCard.onclick = () => openBodyWeightSheet(bw.entries || [], () => render(view));
+  const coachBtn = $('[data-coach]', view);
+  if (coachBtn) coachBtn.onclick = () => openCoach({ onChange: () => { if (location.hash === '#gym') render(view); } });
+  $('[data-past]', view).onclick = () => openVoiceLog();
   fun('gymScreen', view);
 
   // History with filter and paging.
@@ -115,7 +123,10 @@ function openStartSheet(routines, next) {
   const sorted = next ? [...usable.filter((r) => r.id === next.id), ...usable.filter((r) => r.id !== next.id)] : usable;
   const sheet = openSheet(`
     <h2 class="g-sheet-title">Start workout</h2>
-    <button class="btn btn-block" data-empty>${ICON.plus} Empty workout</button>
+    <div class="g-start-row">
+      <button class="btn" data-empty>${ICON.plus} Empty workout</button>
+      <button class="btn" data-past>${MIC_ICON} Already did one</button>
+    </div>
     ${sorted.length ? `<div class="subtitle">From a routine</div>
       <div class="list">${sorted.map((r) => `
         <button class="list-item g-rt" data-routine="${r.id}">
@@ -128,10 +139,21 @@ function openStartSheet(routines, next) {
       : '<p class="muted small">No routines yet. Finish a workout, then use "Save as routine" to reuse it.</p>'}
     <a class="btn btn-ghost btn-block" href="#routines">Manage routines</a>`);
   $('[data-empty]', sheet).onclick = (e) => startWorkout({}, e.currentTarget);
+  $('[data-past]', sheet).onclick = () => openVoiceLog();
   for (const b of $$('[data-routine]', sheet)) b.onclick = () => startWorkout({ routine_id: Number(b.dataset.routine) }, b);
 }
 
 /* ---------- overview cards ---------- */
+
+function coachRow(c, count) {
+  if (!c?.review && count < 3) return ''; // nothing to review yet
+  const fresh = c?.review && !c.workouts_since;
+  return `<button class="g-next g-coach-row" data-coach>
+    <span class="g-coach-tag">Coach</span>
+    <span class="grow g-coach-line">${c?.review ? esc(c.review.headline) : 'Get a review of your last 8 weeks'}</span>
+    <span class="muted small">${c?.review ? (fresh ? esc(fmtDate(c.ref_date)) : `+${plural(c.workouts_since, 'workout')}`) : ''}</span>
+  </button>`;
+}
 
 function weekCard(ov, today) {
   const tw = ov.this_week;

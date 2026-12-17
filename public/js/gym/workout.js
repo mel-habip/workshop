@@ -9,6 +9,8 @@ import {
   fmtDur, workoutWhen, liveClock, parseTs, localInputValue, pickExercise, invalidateExercises,
 } from './common.js';
 import { startRest, stopRest } from './rest.js';
+import { openVoiceLog } from './voice.js';
+import { MIC_ICON } from '../dictate.js';
 
 export async function renderWorkout(view, params) {
   const id = Number(params[0]);
@@ -21,9 +23,11 @@ export async function renderWorkout(view, params) {
     exercises: data.exercises || [], // [{exercise_id, position, plan, name, muscle, kind, note, rest_seconds}]
     sets: data.sets || [],
     last: new Map(), // exercise_id -> {workout, sets} from the previous time
+    hints: new Map(), // exercise_id -> progression hint {type, text, fill} (server rules, no AI)
+    override: new Map(), // exercise_id -> fill: a tapped hint replaces the planned working sets' values
   };
   build(st);
-  await Promise.all(st.exercises.map((we) => loadLast(st, we.exercise_id)));
+  await Promise.all([loadHints(st), ...st.exercises.map((we) => loadLast(st, we.exercise_id))]);
 }
 
 /* ---------- state helpers ---------- */
@@ -80,7 +84,10 @@ function build(st) {
     </button>
     <div class="muted small num g-summary" data-summary></div>
     <div class="stack g-cards" data-cards></div>
-    ${edit ? `<button class="btn btn-block g-add-ex" data-add-ex>${ICON.plus} Add exercise</button>` : ''}
+    ${edit ? `<div class="g-add-ex-row">
+      <button class="btn g-add-ex" data-add-ex>${ICON.plus} Add exercise</button>
+      <button class="btn g-add-ex g-voice-btn" data-voice>${MIC_ICON} Say sets</button>
+    </div>` : ''}
     ${!edit && !st.sets.length ? '<div class="card empty">Nothing was logged in this workout.</div>' : ''}
     <textarea class="textarea g-notes" data-notes rows="2" placeholder="Notes (how it felt, what to change)">${esc(w.notes || '')}</textarea>
     ${edit ? '' : `<div class="row">
@@ -116,6 +123,8 @@ function build(st) {
   $('[data-menu]', view).onclick = () => openMenu(st);
   const add = $('[data-add-ex]', view);
   if (add) add.onclick = () => addExercise(st);
+  const voice = $('[data-voice]', view);
+  if (voice) voice.onclick = () => voiceLog(st);
   const finish = $('[data-finish]', view);
   if (finish) finish.onclick = () => finishWorkout(st, finish);
   const doneEdit = $('[data-done-edit]', view);
@@ -151,6 +160,7 @@ function buildCard(st, we) {
     </div>
     <div class="g-note small" data-note ${we.note ? '' : 'hidden'}>${esc(we.note || '')}</div>
     <div class="muted small g-last" data-last hidden></div>
+    <button class="g-hint" data-hint hidden></button>
     <div class="g-sets" data-sets></div>
     ${open ? `
       <div class="g-add">
@@ -184,13 +194,65 @@ function buildCard(st, we) {
   const addBtn = $('[data-addset]', card);
   if (addBtn) addBtn.onclick = () => addFromInputs(st, exId, card);
 
+  $('[data-hint]', card).onclick = () => applyHint(st, exId);
+
   // Paint now with whatever "last time" data is already known; loadLast() repaints when it arrives.
   queueMicrotask(() => {
     renderSets(st, exId);
     paintLast(st, exId);
+    paintHint(st, exId);
     prefill(st, exId, false);
   });
   return card;
+}
+
+/* ---------- progression hints (rules on the server, no AI) ---------- */
+
+const HINT_MARK = { up: '▲', repeat: '↻', hold: '=', ease: '◐', plateau: '~' };
+
+async function loadHints(st, exId = null) {
+  try {
+    const res = await api('GET', `/api/workouts/${st.id}/suggestions${exId ? `?exercise_id=${exId}` : ''}`);
+    for (const [k, v] of Object.entries(res.suggestions || {})) if (v) st.hints.set(Number(k), v);
+  } catch (err) {
+    console.error(err); // a hint is a nicety: never bother Mel with a toast for it
+    return;
+  }
+  for (const we of st.exercises) if (!exId || we.exercise_id === exId) paintHint(st, we.exercise_id);
+}
+
+function paintHint(st, exId) {
+  const card = cardOf(st, exId);
+  const el = card && $('[data-hint]', card);
+  if (!el) return;
+  const h = st.hints.get(exId);
+  el.hidden = !h || !canEdit(st);
+  if (el.hidden) return;
+  const applied = st.override.has(exId);
+  el.className = `g-hint ${h.type}${applied ? ' applied' : ''}`;
+  el.innerHTML = `<span class="g-hint-mark" aria-hidden="true">${HINT_MARK[h.type] || '•'}</span><span class="g-hint-t">${esc(h.text)}</span>${applied ? `<span class="g-hint-ok">${ICON.check}</span>` : ''}`;
+  el.setAttribute('aria-label', `${h.text}. ${applied ? 'Applied to the planned sets. Tap to undo.' : 'Tap to use it for the planned sets.'}`);
+}
+
+/** Tap a hint: its numbers go into the inputs and replace the planned working sets. Tap again to undo. */
+function applyHint(st, exId) {
+  const h = st.hints.get(exId);
+  const card = cardOf(st, exId);
+  const we = weOf(st, exId);
+  if (!h || !card || !we) return;
+  if (st.override.has(exId)) {
+    st.override.delete(exId);
+    renderSets(st, exId);
+    prefill(st, exId, true);
+  } else {
+    st.override.set(exId, h.fill);
+    renderSets(st, exId);
+    if ($('[data-in]', card)) {
+      fillInputs(card, we, { ...h.fill, warmup: false });
+      card._touched = true;
+    }
+  }
+  paintHint(st, exId);
 }
 
 function setWarm(card, on) {
@@ -206,7 +268,9 @@ function ghostsFor(st, we) {
   const logged = setsOf(st, we.exercise_id).length;
   const last = st.last.get(we.exercise_id)?.sets || [];
   const plan = we.plan?.length ? we.plan : last.map(planShape);
+  const over = st.override.get(we.exercise_id); // a tapped progression hint wins for working sets
   return plan.slice(logged).map((p, k) => {
+    if (over && !p.warmup) return { weight: null, reps: null, minutes: null, distance: null, ...over, warmup: false };
     const l = last[logged + k];
     const src = l && Boolean(l.warmup) === Boolean(p.warmup) ? l : p;
     const pickV = (key) => src[key] ?? p[key] ?? null;
@@ -500,6 +564,31 @@ async function addExercise(st) {
       updateSummary(st);
       card.scrollIntoView({ behavior: 'smooth', block: 'center' });
       loadLast(st, ex.id);
+      loadHints(st, ex.id);
+    },
+  });
+}
+
+/** Dictated / typed sets (AI parse, reviewed in a sheet), then repaint with the new sets and exercises. */
+function voiceLog(st) {
+  document.activeElement?.blur?.();
+  openVoiceLog({
+    workoutId: st.id,
+    onLogged: async (res) => {
+      const known = new Set(st.exercises.map((x) => x.exercise_id));
+      const data = await attempt(() => api('GET', `/api/workouts/${st.id}`));
+      if (!data || !st.view.isConnected) return;
+      st.workout = data.workout;
+      st.exercises = data.exercises || [];
+      st.sets = data.sets || [];
+      rebuild(st);
+      const added = st.exercises.filter((x) => !known.has(x.exercise_id));
+      await Promise.all([...added.map((x) => loadLast(st, x.exercise_id)), ...added.map((x) => loadHints(st, x.exercise_id))]);
+      const pr = (res.sets || []).find((s) => s.pr?.length);
+      if (pr) {
+        const we = weOf(st, pr.exercise_id);
+        fun('pr', { name: we?.name || 'That lift', text: prText(pr.pr), el: cardOf(st, pr.exercise_id) });
+      }
     },
   });
 }
@@ -511,6 +600,7 @@ function openMenu(st) {
   const sheet = openSheet(`
     <h2 class="g-sheet-title">${esc(st.workout.name || 'Workout')}</h2>
     <div class="list">
+      ${open || st.editing ? '<button class="list-item" data-a="voice">Log sets by voice or text</button>' : ''}
       <button class="list-item" data-a="time">Edit start time and duration</button>
       <button class="list-item" data-a="routine">Save as new routine</button>
       ${st.workout.routine_id ? '<button class="list-item" data-a="update-routine">Update its routine from this workout</button>' : ''}
@@ -519,6 +609,7 @@ function openMenu(st) {
       <button class="list-item g-danger-text" data-a="delete">Delete workout</button>
     </div>`);
   const actions = {
+    voice: () => voiceLog(st),
     time: () => openTimeSheet(st),
     routine: () => saveAsRoutine(st),
     'update-routine': () => updateRoutine(st),

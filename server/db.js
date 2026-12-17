@@ -82,6 +82,40 @@ db.exec(`
 const foodCols = db.prepare('PRAGMA table_info(food_entries)').all().map((c) => c.name);
 if (!foodCols.includes('photo')) db.exec('ALTER TABLE food_entries ADD COLUMN photo TEXT');
 
+// ----- Food memory and favourites (see server/food.js) -----
+db.exec(`
+  -- Mel's usual values for a food. key = normalised name (word set), one row per food.
+  -- source: 'corrected' (Mel's own numbers; always wins) or 'accepted' (an AI estimate logged unchanged).
+  CREATE TABLE IF NOT EXISTS food_memory (
+    id           INTEGER PRIMARY KEY,
+    key          TEXT NOT NULL UNIQUE,
+    name         TEXT NOT NULL,
+    quantity     TEXT NOT NULL DEFAULT '',
+    calories     REAL NOT NULL DEFAULT 0,
+    protein      REAL NOT NULL DEFAULT 0,
+    carbs        REAL NOT NULL DEFAULT 0,
+    fat          REAL NOT NULL DEFAULT 0,
+    fiber        REAL NOT NULL DEFAULT 0,
+    sugar        REAL NOT NULL DEFAULT 0,
+    health_score INTEGER,
+    health_note  TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT 'accepted',
+    times_used   INTEGER NOT NULL DEFAULT 1,
+    last_used    TEXT NOT NULL DEFAULT (date('now')),
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- One-tap re-logging without AI. items: JSON array of food items.
+  CREATE TABLE IF NOT EXISTS food_favorites (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    items      TEXT NOT NULL DEFAULT '[]',
+    times_used INTEGER NOT NULL DEFAULT 0,
+    last_used  TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
 export const photoDir = path.join(dataDir, 'photos');
 mkdirSync(photoDir, { recursive: true });
 
@@ -120,6 +154,15 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS body_weight (
     date TEXT PRIMARY KEY,
     kg   REAL NOT NULL
+  );
+
+  -- Gym coach reviews (AI, made on tap). review: JSON { headline, going_well, stalling, neglected, next_session }.
+  -- ref_date is the phone's "today" when it was asked. gym-ai.js keeps the newest 20.
+  CREATE TABLE IF NOT EXISTS gym_reviews (
+    id         INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    ref_date   TEXT NOT NULL,
+    review     TEXT NOT NULL
   );
 `);
 

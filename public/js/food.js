@@ -1,16 +1,22 @@
-// Food tracker screen: day header, daily summary, quick add (text with optional dictation / photo /
-// barcode / recent chips / manual), the day's entries grouped by meal (or a "fasted" mark on an empty
-// day), a 7-day calories chart, and a Trends sheet for 7-120 days. Meal photos sent for analysis are
-// saved with the entries and shown as thumbnails in the list and large in the edit sheet.
+// Food tracker screen (entry module): day header, daily summary, quick add (text with optional dictation,
+// photo with optional words, barcode, manual), the Quick log row (favourites, then recent foods), the day's
+// entries grouped by meal (or a "fasted" mark on an empty day), a 7-day calories chart, and a Trends sheet
+// for 7-120 days. Meal photos sent for analysis are saved with the entries.
+// Split out: food/common.js (shared helpers and the food form), food/review.js (AI review sheet with fixes and
+// clarifying questions), food/favorites.js (favourites and the remembered-foods sheet).
 // Contract: CLAUDE.md -> "API contract" -> Food. Everything from the user, the AI or Open Food Facts
 // goes through esc() before it reaches innerHTML.
 import {
   api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet,
-  todayStr, addDays, parseDate, fmtDate, fmtNum, getSettings, healthClass, fun,
+  todayStr, addDays, parseDate, fmtDate, fmtNum, getSettings, fun,
 } from './core.js';
+import {
+  MEALS, MEAL_LABEL, ICON, kcal, grams, healthBadge, macroLine, defaultMeal, mealOf, toItem,
+  mealChipsHtml, wireMealChips, readMeal, busyButton, foodFieldsHtml, readFoodFields,
+} from './food/common.js';
+import { openReviewSheet } from './food/review.js';
+import { favChipsHtml, openSaveFavoriteSheet, openManageSheet } from './food/favorites.js';
 
-const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
-const MEAL_LABEL = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snack' };
 const BARCODE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
 // Used only if /api/settings fails, so the screen still renders something sensible.
 const DEFAULT_GOALS = { goal_calories: 2000, goal_protein: 150, goal_carbs: 200, goal_fat: 70 };
@@ -18,20 +24,6 @@ const DEFAULT_GOALS = { goal_calories: 2000, goal_protein: 150, goal_carbs: 200,
 const MAX_IMAGE_SIDE = 1024;
 const JPEG_QUALITY = 0.8;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-const ICON = {
-  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
-  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>',
-  send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
-  camera: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6H7l1.6-2h6.8L17 6h1.5A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.5"/></svg>',
-  barcode: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10.5 8v8M14 8v8M17 8v8"/></svg>',
-  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
-  plate: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/></svg>',
-  mic: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
-  box: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/></svg>',
-  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
-};
 
 // Web Speech API (Chrome on Android has it; audio goes to the browser's speech service, not the AI).
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
@@ -61,37 +53,6 @@ const dictation = { rec: null, stopping: false };
 let ui = null;
 const alive = (u = ui) => Boolean(u && u.root.isConnected);
 
-/* ---------- Small formatters ---------- */
-
-/** Calories: integer with thousands separators. */
-const kcal = (n) => Math.round(Number(n) || 0).toLocaleString();
-/** Macro grams: at most one decimal. */
-const grams = (n) => fmtNum(Number(n) || 0);
-
-function healthBadge(score, digits = 0) {
-  if (score === null || score === undefined || score === '' || !Number.isFinite(Number(score))) return '';
-  const s = Number(score);
-  return `<span class="badge ${healthClass(s)}" title="Healthiness ${esc(fmtNum(s, digits))} out of 10">${esc(fmtNum(s, digits))}</span>`;
-}
-
-function macroLine(x) {
-  return `<span class="food-pcf num">`
-    + `<span><b class="food-p">P</b>${grams(x.protein)}</span>`
-    + `<span><b class="food-c">C</b>${grams(x.carbs)}</span>`
-    + `<span><b class="food-f">F</b>${grams(x.fat)}</span>`
-    + `</span>`;
-}
-
-/** Meal to suggest for something eaten right now. */
-function defaultMeal(now = new Date()) {
-  const m = now.getHours() * 60 + now.getMinutes();
-  if (m < 10 * 60 + 30) return 'breakfast';
-  if (m < 15 * 60) return 'lunch';
-  if (m < 21 * 60) return 'dinner';
-  return 'snack';
-}
-const mealOf = (entry) => (MEALS.includes(entry.meal) ? entry.meal : 'snack');
-
 /** Entries on a history day (falls back to "has calories" if the server omits the count). */
 function entriesOf(d) {
   const n = Number(d?.entries);
@@ -114,27 +75,6 @@ function dayKind(d, goal) {
 }
 const shortDate = (str) => parseDate(str).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
-/** Normalise anything item-shaped (AI result, recent item, entry) into a clean item for POST /api/food. */
-function toItem(src) {
-  const num = (v, digits = 1) => {
-    const x = Number(v);
-    return Number.isFinite(x) && x > 0 ? Math.round(x * 10 ** digits) / 10 ** digits : 0;
-  };
-  const opt = (v, digits = 1) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : num(v, digits));
-  return {
-    name: String(src.name ?? '').trim() || 'Food',
-    quantity: String(src.quantity ?? '').trim(),
-    calories: num(src.calories, 0),
-    protein: num(src.protein),
-    carbs: num(src.carbs),
-    fat: num(src.fat),
-    fiber: opt(src.fiber),
-    sugar: opt(src.sugar),
-    health_score: opt(src.health_score),
-    health_note: src.health_note === null || src.health_note === undefined ? null : String(src.health_note),
-  };
-}
-
 /* ---------- Render ---------- */
 
 export async function render(view) {
@@ -147,7 +87,10 @@ export async function render(view) {
   root.innerHTML = shellHtml();
   view.append(root);
 
-  ui = { root, token: 0, day: null, settings: null, recent: [], history: null, relogging: new Set(), fastBusy: false };
+  ui = {
+    root, token: 0, day: null, settings: null, recent: [], favorites: [], history: null,
+    relogging: new Set(), favBusy: new Set(), fastBusy: false,
+  };
 
   root.addEventListener('click', onClick);
   $('[data-ask]', root).addEventListener('submit', (e) => { e.preventDefault(); analyse(); });
@@ -180,8 +123,8 @@ function shellHtml() {
       <div class="food-photo" data-photo hidden>
         <img class="food-photo-img" data-photo-img alt="Meal photo">
         <div class="grow small">
-          <strong>Photo attached</strong>
-          <div class="muted">Add a note like "ate half" if you want, then send.</div>
+          <strong>Photo ready</strong>
+          <div class="muted">Add a few words (type or mic) or just send.</div>
         </div>
         <button class="btn btn-ghost btn-icon" type="button" data-act="photo-remove" aria-label="Remove photo">${ICON.close}</button>
       </div>
@@ -195,7 +138,10 @@ function shellHtml() {
       </div>
       <input type="file" accept="image/*" capture="environment" data-file hidden>
       <div class="food-recent" data-recent-wrap hidden>
-        <div class="subtitle">Log again</div>
+        <div class="food-recent-head">
+          <span class="subtitle">Quick log</span>
+          <button class="btn btn-ghost food-recent-more" type="button" data-act="manage">Favourites &amp; usuals${ICON.next}</button>
+        </div>
         <div class="chips food-chips" data-recent></div>
       </div>
     </section>
@@ -217,6 +163,9 @@ function onClick(e) {
     case 'barcode': openBarcodeSheet(); break;
     case 'manual': openManualSheet(); break;
     case 'relog': relog(Number(el.dataset.idx), el); break;
+    case 'fav-log': logFavorite(Number(el.dataset.id), el); break;
+    case 'fav-meal': starMeal(el.dataset.meal); break;
+    case 'manage': manage(); break;
     case 'mic': toggleDictation(); break;
     case 'fast': setFasted(true); break;
     case 'unfast': setFasted(false); break;
@@ -252,6 +201,7 @@ async function refresh() {
   // Recent and history are nice-to-have: their failures are logged, not toasted, so a dead server
   // produces one toast rather than three.
   const recentP = api('GET', '/api/food/recent').catch((err) => { console.error(err); return null; });
+  const favP = api('GET', '/api/food/favorites').catch((err) => { console.error(err); return null; });
   const historyP = api('GET', `/api/food/history?end=${date}&days=7`).catch((err) => { console.error(err); return null; });
   const settingsP = getSettings().catch((err) => { console.error(err); return null; });
 
@@ -282,9 +232,11 @@ async function refresh() {
   renderSummary();
   renderEntries();
 
-  const [recent, history] = await Promise.all([recentP, historyP]);
+  const [recent, favs, history] = await Promise.all([recentP, favP, historyP]);
   if (token !== u.token || !alive(u)) return;
-  if (recent) { u.recent = Array.isArray(recent.items) ? recent.items : []; renderChips(); }
+  if (recent) u.recent = Array.isArray(recent.items) ? recent.items : [];
+  if (favs) u.favorites = Array.isArray(favs.favorites) ? favs.favorites : [];
+  if (recent || favs) renderChips();
   if (history) { u.history = Array.isArray(history.days) ? history.days : []; renderWeek(); }
 }
 
@@ -372,10 +324,12 @@ function macroHtml(label, value, goal, key) {
     </div>`;
 }
 
+/** Quick log row: favourites first (star), then recent foods ("log again"). Both log without the AI. */
 function renderChips() {
   const items = ui.recent || [];
-  $('[data-recent-wrap]', ui.root).hidden = !items.length;
-  $('[data-recent]', ui.root).innerHTML = items.map((it, i) => {
+  const favs = ui.favorites || [];
+  $('[data-recent-wrap]', ui.root).hidden = !items.length && !favs.length;
+  $('[data-recent]', ui.root).innerHTML = favChipsHtml(favs, ui.favBusy) + items.map((it, i) => {
     const key = `${it.name}|${it.quantity}`;
     const label = `Log ${it.name}${it.quantity ? `, ${it.quantity}` : ''}, ${kcal(it.calories)} kcal`;
     return `
@@ -434,6 +388,8 @@ function renderEntries() {
       <section class="card food-meal">
         <header class="food-meal-head">
           <h3>${MEAL_LABEL[meal]}</h3>
+          <button class="btn btn-ghost food-meal-star" type="button" data-act="fav-meal" data-meal="${meal}"
+            aria-label="Save ${MEAL_LABEL[meal].toLowerCase()} as a favourite">${ICON.star}</button>
           <span class="num small muted"><strong class="food-meal-kcal">${kcal(subtotal)}</strong> kcal</span>
         </header>
         <div class="list">${rows.join('')}</div>
@@ -780,7 +736,7 @@ function syncQuick() {
   const text = $('[data-text]', r);
   text.disabled = busy;
   const listening = Boolean(dictation.rec) && !dictation.stopping;
-  text.placeholder = listening ? 'Listening...' : state.draftImage ? 'Add a note (optional)' : 'What did you eat?';
+  text.placeholder = listening ? 'Listening...' : state.draftImage ? 'e.g. about 400 g, ate half' : 'What did you eat?';
   const send = $('[data-send]', r);
   send.disabled = busy;
   send.innerHTML = busy ? '<span class="spinner"></span>' : ICON.send;
@@ -974,30 +930,22 @@ async function analyse() {
     toast(image ? 'No food found in that photo. Try a closer shot or describe it.' : 'No food found in that. Try describing what you ate.', { error: true });
     return;
   }
-  openReviewSheet(items, { text, image });
-}
-
-function mealChipsHtml(selected) {
-  return `
-    <div class="food-meals" role="group" aria-label="Meal">
-      ${MEALS.map((m) => `<button class="chip${m === selected ? ' active' : ''}" type="button" data-meal="${m}" aria-pressed="${m === selected}">${MEAL_LABEL[m]}</button>`).join('')}
-    </div>`;
-}
-function wireMealChips(sheet) {
-  sheet.addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-meal]');
-    if (!chip) return;
-    for (const c of $$('[data-meal]', sheet)) {
-      c.classList.toggle('active', c === chip);
-      c.setAttribute('aria-pressed', String(c === chip));
-    }
+  openReviewSheet(res, { text, image }, {
+    // A tapped answer to a clarifying question: one more analysis with the answers appended.
+    reanalyse: (body) => attempt(() => api('POST', '/api/food/analyze', body)),
+    save: (list, meal, img) => saveItems(list, meal, 'ai', img),
+    saved: (sheet, draft, saved) => {
+      // Clear the quick-add draft only if Mel hasn't started typing something new meanwhile.
+      if (state.draftText.trim() === draft.text) {
+        state.draftText = '';
+        if (alive()) $('[data-text]', ui.root).value = '';
+      }
+      if (state.draftImage === draft.image) state.draftImage = null;
+      syncQuick();
+      const total = saved.reduce((s, it) => s + (Number(it.calories) || 0), 0);
+      afterSave(sheet, `Logged ${kcal(total)} kcal${saved.some((it) => it.corrected) ? ' · fixes remembered' : ''}`);
+    },
   });
-}
-const readMeal = (sheet) => $('[data-meal].active', sheet)?.dataset.meal || defaultMeal();
-
-function busyButton(btn, label) {
-  btn.disabled = true;
-  btn.innerHTML = `<span class="spinner"></span><span>${esc(label)}</span>`;
 }
 
 /**
@@ -1038,83 +986,6 @@ function afterSave(sheet, message) {
   fun('food', { date: state.date });
 }
 
-function openReviewSheet(rawItems, draft) {
-  const items = rawItems.map(toItem);
-  let saving = false;
-  const sheet = openSheet(`
-    <div class="food-sheet-head">
-      ${draft.image ? `<img class="food-review-thumb" src="${esc(draft.image)}" alt="Your meal photo">` : ''}
-      <div class="grow">
-        <h2 class="food-sheet-title">Review and log</h2>
-        <p class="small muted food-review-src">${draft.text ? esc(`"${draft.text}"`) : 'From your photo'}</p>
-      </div>
-    </div>
-    <div class="food-review-list" data-list></div>
-    <div class="food-review-total" data-total></div>
-    <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(defaultMeal())}</div>
-    <div class="row">
-      <button class="btn btn-ghost" type="button" data-cancel>Cancel</button>
-      <button class="btn btn-primary grow" type="button" data-save>Log</button>
-    </div>`);
-  wireMealChips(sheet);
-  const saveBtn = $('[data-save]', sheet);
-
-  const draw = () => {
-    const total = items.reduce((s, it) => s + it.calories, 0);
-    $('[data-list]', sheet).innerHTML = items.length
-      ? items.map((it, i) => `
-        <div class="food-review-item">
-          <div class="grow">
-            <div class="food-review-line">
-              <strong class="food-entry-name">${esc(it.name)}</strong>
-              <span class="num food-review-kcal"><strong>${kcal(it.calories)}</strong> <span class="small muted">kcal</span></span>
-            </div>
-            <div class="food-entry-meta small">
-              ${it.quantity ? `<span class="food-entry-qty muted">${esc(it.quantity)}</span>` : ''}
-              ${macroLine(it)}
-            </div>
-            ${it.health_score !== null || it.health_note ? `
-              <div class="food-review-note small">${healthBadge(it.health_score)}<span class="muted">${esc(it.health_note || '')}</span></div>` : ''}
-          </div>
-          <button class="btn btn-ghost btn-icon" type="button" data-remove="${i}" aria-label="Remove ${esc(it.name)}">${ICON.close}</button>
-        </div>`).join('')
-      : '<p class="empty small">Everything removed. Cancel and try again.</p>';
-    const sum = (k) => items.reduce((s, it) => s + it[k], 0);
-    $('[data-total]', sheet).innerHTML = items.length
-      ? `<span class="small muted">Total</span><span class="food-entry-meta small">${macroLine({ protein: sum('protein'), carbs: sum('carbs'), fat: sum('fat') })}</span>`
-      : '';
-    saveBtn.disabled = !items.length || saving;
-    if (!saving) saveBtn.textContent = items.length ? `Log ${kcal(total)} kcal` : 'Log';
-  };
-  draw();
-
-  sheet.addEventListener('click', (e) => {
-    const rm = e.target.closest('[data-remove]');
-    if (!rm || saving) return;
-    items.splice(Number(rm.dataset.remove), 1);
-    draw();
-  });
-  $('[data-cancel]', sheet).onclick = closeSheet;
-  saveBtn.onclick = async () => {
-    if (saving || !items.length) return;
-    saving = true;
-    busyButton(saveBtn, 'Saving...');
-    const total = items.reduce((s, it) => s + it.calories, 0);
-    // The photo is kept only when these items came from an analysis that included it.
-    const res = await saveItems(items, readMeal(sheet), 'ai', draft.image || null);
-    saving = false;
-    if (!res) { draw(); return; }
-    // Clear the quick-add draft only if Mel hasn't started typing something new meanwhile.
-    if (state.draftText.trim() === draft.text) {
-      state.draftText = '';
-      if (alive()) $('[data-text]', ui.root).value = '';
-    }
-    if (state.draftImage === draft.image) state.draftImage = null;
-    syncQuick();
-    afterSave(sheet, `Logged ${kcal(total)} kcal`);
-  };
-}
-
 /* ---------- Recent chips: re-log without the AI ---------- */
 
 async function relog(idx, btn) {
@@ -1133,6 +1004,39 @@ async function relog(idx, btn) {
   toast(`Logged ${item.name} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(item.calories)} kcal`);
   refresh();
   fun('food', { date: state.date, from: btn });
+}
+
+/* ---------- Favourites: one tap logs a saved food or meal into the current meal slot ---------- */
+
+async function logFavorite(id, btn) {
+  const u = ui;
+  const fav = u.favorites.find((f) => f.id === id);
+  if (!fav || u.favBusy.has(id)) return;
+  u.favBusy.add(id);
+  btn.disabled = true;
+  const meal = defaultMeal();
+  const res = await attempt(() => api('POST', `/api/food/favorites/${id}/log`, { date: state.date, meal }));
+  u.favBusy.delete(id);
+  btn.disabled = false;
+  if (!res) return;
+  const n = fav.items.length;
+  toast(`Logged ${fav.name}${n > 1 ? ` (${n})` : ''} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(fav.calories)} kcal`);
+  refresh();
+  fun('food', { date: state.date, from: btn });
+}
+
+/** Star a whole meal (all of it ticked) or, from the edit sheet, one entry (the rest of its meal offered). */
+function starMeal(meal, entryId) {
+  const entries = (ui.day?.entries || []).filter((x) => mealOf(x) === meal);
+  if (!entries.length) return;
+  openSaveFavoriteSheet(
+    { entries, selected: entryId ? [entryId] : entries.map((x) => x.id), meal },
+    { favorites: ui.favorites, saved: () => refresh() },
+  );
+}
+
+function manage(tab) {
+  openManageSheet({ tab, changed: () => refresh() });
 }
 
 /* ---------- Barcode ---------- */
@@ -1359,64 +1263,19 @@ function openProductSheet(p) {
 
 /* ---------- Manual add and edit ---------- */
 
-const NUM_FIELDS = [
-  ['calories', 'Calories', 'numeric', ''],
-  ['protein', 'Protein g', 'decimal', 'protein'],
-  ['carbs', 'Carbs g', 'decimal', 'carbs'],
-  ['fat', 'Fat g', 'decimal', 'fat'],
-];
-
-function foodFieldsHtml(v = {}) {
-  const numValue = (k) => {
-    if (v[k] === null || v[k] === undefined || v[k] === '') return '';
-    return k === 'calories' ? String(Math.round(Number(v[k]) || 0)) : grams(v[k]);
-  };
-  return `
-    <label class="field"><span>Name</span>
-      <input class="input" data-f="name" type="text" maxlength="120" autocapitalize="sentences" placeholder="e.g. Chicken wrap" value="${esc(v.name ?? '')}">
-    </label>
-    <label class="field"><span>Quantity</span>
-      <input class="input" data-f="quantity" type="text" maxlength="60" placeholder="e.g. 1 wrap, 200 g" value="${esc(v.quantity ?? '')}">
-    </label>
-    <div class="food-fields-grid">
-      ${NUM_FIELDS.map(([k, label, mode, dot]) => `
-        <label class="field"><span>${dot ? `<i class="food-dot food-dot-${dot}"></i>` : ''}${label}</span>
-          <input class="input num" data-f="${k}" type="text" inputmode="${mode}" placeholder="0" value="${esc(numValue(k))}">
-        </label>`).join('')}
-    </div>`;
-}
-
-/** Read and validate the shared fields. Returns null (after a toast) when something is wrong. */
-function readFoodFields(sheet) {
-  const input = (k) => $(`[data-f="${k}"]`, sheet);
-  const name = input('name').value.trim();
-  if (!name) {
-    toast('Give the food a name.', { error: true });
-    input('name').focus();
-    return null;
-  }
-  const out = { name, quantity: input('quantity').value.trim() };
-  for (const [k, label] of NUM_FIELDS) {
-    const raw = input(k).value.trim().replace(',', '.');
-    const n = raw === '' ? 0 : Number(raw);
-    if (!Number.isFinite(n) || n < 0 || n > 20000) {
-      toast(`${label.replace(' g', '')} needs to be a number.`, { error: true });
-      input(k).focus();
-      return null;
-    }
-    out[k] = k === 'calories' ? Math.round(n) : Math.round(n * 10) / 10;
-  }
-  return out;
-}
-
 function openManualSheet() {
   let saving = false;
   const sheet = openSheet(`
-    <h2 class="food-sheet-title">Add manually</h2>
+    <div class="food-sheet-head">
+      <h2 class="food-sheet-title grow">Add manually</h2>
+      <button class="btn btn-ghost food-recent-more" type="button" data-usuals>Your usuals${ICON.next}</button>
+    </div>
     ${foodFieldsHtml()}
     <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(defaultMeal())}</div>
-    <button class="btn btn-primary btn-block" type="button" data-save>Log it</button>`);
+    <button class="btn btn-primary btn-block" type="button" data-save>Log it</button>
+    <p class="small muted">Your numbers are remembered, so the AI uses them next time.</p>`);
   wireMealChips(sheet);
+  $('[data-usuals]', sheet).onclick = () => manage('mem');
   const saveBtn = $('[data-save]', sheet);
   saveBtn.onclick = async () => {
     if (saving) return;
@@ -1445,6 +1304,7 @@ function openEditSheet(entry) {
     <div class="food-sheet-head">
       <h2 class="food-sheet-title grow">Edit entry</h2>
       ${healthBadge(entry.health_score)}
+      <button class="btn btn-ghost btn-icon food-edit-star" type="button" data-star aria-label="Save as a favourite">${ICON.star}</button>
     </div>
     ${entry.photo ? `
       <button class="food-edit-photo" type="button" data-photo-open aria-label="Show the photo full size">
@@ -1467,6 +1327,7 @@ function openEditSheet(entry) {
   const delBtn = $('[data-del]', sheet);
   const photoBtn = $('[data-photo-open]', sheet);
   if (photoBtn) photoBtn.onclick = () => openPhotoViewer(entry.photo);
+  $('[data-star]', sheet).onclick = () => starMeal(mealOf(entry), entry.id);
 
   saveBtn.onclick = async () => {
     if (busy) return;
@@ -1485,7 +1346,7 @@ function openEditSheet(entry) {
     const res = await attempt(() => api('PATCH', `/api/food/${encodeURIComponent(entry.id)}`, patch));
     busy = false;
     if (!res) { delBtn.disabled = false; saveBtn.disabled = false; saveBtn.textContent = 'Save'; return; }
-    afterSave(sheet, 'Saved');
+    afterSave(sheet, res.remembered ? 'Saved · remembered for next time' : 'Saved');
   };
 
   delBtn.onclick = async () => {

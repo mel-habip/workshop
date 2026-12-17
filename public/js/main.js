@@ -8,6 +8,7 @@ const routes = {
   exercise: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderExercise) },
   exercises: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderLibrary) },
   routines: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderRoutines) },
+  chat: { tab: 'chat', load: () => import('./assistant.js').then((m) => m.render) },
   settings: { tab: 'settings', load: () => import('./settings.js').then((m) => m.render) },
   trophies: { tab: null, load: () => import('./fun/trophies.js').then((m) => m.render) },
 };

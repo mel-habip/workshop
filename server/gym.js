@@ -1,6 +1,9 @@
-// Gym API: exercises, workouts, sets, routines, personal records, the home overview and body weight.
-// index.js owns the HTTP plumbing and passes its router and validation helpers to registerGymRoutes().
+// Gym API: exercises, workouts, sets, routines, personal records, progression hints, the home overview
+// and body weight. index.js owns the HTTP plumbing and passes its router and validation helpers to
+// registerGymRoutes(), which also registers the AI routes from gym-ai.js.
 import { db, getSettings } from './db.js';
+import { suggestProgression } from './progression.js';
+import { registerGymAiRoutes } from './gym-ai.js';
 
 let HttpError, bad, notFound, reqDate, reqId, num, optNum, str, obj, plain;
 
@@ -240,6 +243,44 @@ function lastForExercise({ params, query }) {
   return { workout: plain(workout), sets: sets.map((s) => setOut(s)) };
 }
 
+/**
+ * Sessions of one exercise, oldest first: [{ workout_id, date, sets: [{ weight, reps, minutes, distance, warmup }] }].
+ * `before` (a workout row) keeps only workouts ordered before it (date, start time, id), so an old workout
+ * opened for editing is compared with what came before it, not after. `limit` keeps the newest N.
+ */
+export function exerciseSessions(exerciseId, { before = null, limit = 12 } = {}) {
+  const cond = before ? 'AND (w.date < ? OR (w.date = ? AND (w.started_at < ? OR (w.started_at = ? AND w.id < ?))))' : '';
+  const args = before ? [before.date, before.date, before.started_at, before.started_at, before.id] : [];
+  const rows = db.prepare(
+    `SELECT w.id, w.date FROM workouts w
+     WHERE EXISTS (SELECT 1 FROM workout_sets s WHERE s.workout_id = w.id AND s.exercise_id = ?) ${cond}
+     ORDER BY w.date DESC, w.started_at DESC, w.id DESC LIMIT ?`,
+  ).all(exerciseId, ...args, limit);
+  const setsStmt = db.prepare('SELECT weight, reps, minutes, distance, warmup FROM workout_sets WHERE workout_id = ? AND exercise_id = ? ORDER BY id');
+  return rows.reverse().map((w) => ({
+    workout_id: w.id,
+    date: w.date,
+    sets: setsStmt.all(w.id, exerciseId).map((s) => ({ ...plain(s), warmup: Boolean(s.warmup) })),
+  }));
+}
+
+/** Progression hints (server/progression.js, no AI) for each exercise of a workout, against earlier sessions. */
+function workoutSuggestions({ params, query }) {
+  const id = reqId(params.id, 'Workout');
+  const w = getWorkoutRow(id);
+  if (!w) throw notFound('Workout');
+  const only = query.get('exercise_id');
+  const out = {};
+  for (const we of workoutExercises(id)) {
+    if (only && String(we.exercise_id) !== only) continue;
+    out[we.exercise_id] = suggestProgression({
+      kind: we.kind, name: we.name, today: w.date, plan: we.plan,
+      sessions: exerciseSessions(we.exercise_id, { before: w }),
+    });
+  }
+  return { suggestions: out };
+}
+
 function exerciseHistory({ params }) {
   const id = reqId(params.id, 'Exercise');
   const exercise = getExerciseRow(id);
@@ -291,12 +332,43 @@ const insertWorkoutExercise = () => db.prepare(
    VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM workout_exercises WHERE workout_id = ?), ?)`,
 );
 
+/** Validate a list of new sets ({ exercise_id, weight?, reps?, minutes?, distance?, warmup? }) for a bulk insert. */
+function cleanSetList(raw) {
+  if (!Array.isArray(raw) || !raw.length) throw bad('Add at least one set.');
+  if (raw.length > 100) throw bad('That is more than 100 sets at once.');
+  return raw.map((x) => {
+    const s = obj(x);
+    const ex = Number.isInteger(s.exercise_id) ? getExerciseRow(s.exercise_id) : null;
+    if (!ex) throw notFound('Exercise');
+    const f = cleanSetFields(s);
+    if (ex.kind === 'cardio' ? !(f.minutes > 0 || f.distance > 0) : !(f.reps > 0)) {
+      throw bad(ex.kind === 'cardio' ? `${ex.name} needs minutes or a distance.` : `${ex.name} needs the reps for every set.`);
+    }
+    return { exercise_id: ex.id, ...f };
+  });
+}
+
+/** Insert validated sets (call inside tx). Returns the new set ids in order. */
+function insertSets(workoutId, list) {
+  const addEx = insertWorkoutExercise();
+  const ins = db.prepare('INSERT INTO workout_sets (workout_id, exercise_id, weight, reps, minutes, distance, warmup) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  return list.map((f) => {
+    addEx.run(workoutId, f.exercise_id, workoutId, null);
+    return Number(ins.run(workoutId, f.exercise_id, f.weight ?? null, f.reps ?? null, f.minutes ?? null, f.distance ?? null, f.warmup ?? 0).lastInsertRowid);
+  });
+}
+
 function createWorkout({ body }) {
   const b = obj(body);
   const date = reqDate(b.date);
   let name = b.name == null ? '' : str(b.name, 'name');
   let routineId = null;
   let plans = []; // [[exerciseId, plan|null]]
+  // Logging a workout after the fact (e.g. dictated): its sets and times can come with it.
+  const sets = b.sets == null ? null : cleanSetList(b.sets);
+  const startedAt = b.started_at == null ? null : reqTs(b.started_at, 'started_at');
+  const finishedAt = b.finished_at == null ? null : reqTs(b.finished_at, 'finished_at');
+  if (finishedAt && tsMs(finishedAt) < tsMs(startedAt ?? toSqlTs(Date.now()))) throw bad('The finish time cannot be before the start time.');
 
   if (b.routine_id != null) {
     const r = db.prepare('SELECT * FROM routines WHERE id = ?').get(reqId(b.routine_id, 'Routine'));
@@ -319,10 +391,13 @@ function createWorkout({ body }) {
   }
 
   return tx(() => {
-    const r = db.prepare('INSERT INTO workouts (date, name, routine_id) VALUES (?, ?, ?)').run(date, name || 'Workout', routineId);
+    const r = db.prepare(
+      "INSERT INTO workouts (date, name, routine_id, started_at, finished_at) VALUES (?, ?, ?, COALESCE(?, datetime('now')), ?)",
+    ).run(date, name || 'Workout', routineId, startedAt, finishedAt);
     const id = Number(r.lastInsertRowid);
     const ins = insertWorkoutExercise();
     for (const [exId, plan] of plans) ins.run(id, exId, id, plan ? JSON.stringify(plan) : null);
+    if (sets) insertSets(id, sets);
     return [201, workoutOut(getWorkoutRow(id))];
   });
 }
@@ -468,6 +543,16 @@ function createSet({ params, body }) {
   });
   const prs = workoutPrs(workoutId);
   return [201, { ...setOut(getSetRow(id), prs[id] || []), workout_prs: prs }];
+}
+
+/** Several sets at once (a reviewed dictation), all or nothing. */
+function createSets({ params, body }) {
+  const workoutId = reqId(params.id, 'Workout');
+  if (!getWorkoutRow(workoutId)) throw notFound('Workout');
+  const list = cleanSetList(obj(body).sets);
+  const ids = tx(() => insertSets(workoutId, list));
+  const prs = workoutPrs(workoutId);
+  return [201, { sets: ids.map((id) => setOut(getSetRow(id), prs[id] || [])), workout_prs: prs }];
 }
 
 function patchSet({ params, body }) {
@@ -706,6 +791,8 @@ export function registerGymRoutes(route, helpers) {
   route('PUT', '/api/workouts/:id/exercises', orderWorkoutExercises);
   route('DELETE', '/api/workouts/:id/exercises/:exerciseId', removeWorkoutExercise);
   route('POST', '/api/workouts/:id/sets', createSet);
+  route('POST', '/api/workouts/:id/sets/bulk', createSets);
+  route('GET', '/api/workouts/:id/suggestions', workoutSuggestions);
   route('PATCH', '/api/sets/:id', patchSet);
   route('DELETE', '/api/sets/:id', deleteSet);
 
@@ -719,4 +806,6 @@ export function registerGymRoutes(route, helpers) {
   route('GET', '/api/bodyweight', listBodyWeight);
   route('PUT', '/api/bodyweight/:date', putBodyWeight);
   route('DELETE', '/api/bodyweight/:date', deleteBodyWeight);
+
+  registerGymAiRoutes(route, helpers, { exerciseSessions, computePrs });
 }

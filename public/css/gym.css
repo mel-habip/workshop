@@ -235,6 +235,87 @@
 .g-rt-ex { min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
 .g-rt-n { min-width: 18px; text-align: center; font-weight: 700; }
 
+/* ---------- Smart features: progression hints, dictated logging, coach, routine drafts ---------- */
+/* Progression hint on a workout card (rules, no AI). Tapping applies it to the planned sets. */
+.g-hint {
+  display: flex; align-items: flex-start; gap: 6px; width: 100%; min-height: 30px; padding: 5px var(--s2);
+  background: color-mix(in srgb, var(--surface-2) 75%, transparent); border: 1px dashed transparent; border-radius: 8px;
+  font-size: 12.5px; line-height: 1.3; text-align: left; cursor: pointer;
+}
+.g-hint:active { background: var(--surface-2); }
+.g-hint-t { flex: 1; min-width: 0; }
+.g-hint-mark { flex: none; width: 12px; text-align: center; font-weight: 800; color: var(--muted); }
+.g-hint.up .g-hint-mark { color: var(--accent); }
+.g-hint.plateau .g-hint-mark { color: var(--warn); }
+.g-hint.ease .g-hint-mark { color: var(--protein); }
+.g-hint.applied { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.g-hint-ok svg { display: block; width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+
+.g-add-ex-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.g-add-ex svg, .g-start-row svg { width: 18px; height: 18px; }
+.g-voice-btn { color: var(--accent); }
+.g-start-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.g-start-row .btn { padding: 0 var(--s2); }
+.g-past { min-height: 30px; padding: 0 var(--s2); margin-right: calc(var(--s2) * -1); font-size: 13px; color: var(--accent); }
+.g-past svg { width: 16px; height: 16px; }
+.g-hist-n { letter-spacing: 0; }
+.g-coach-row { margin-top: 0; }
+.g-coach-tag { flex: none; font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
+.g-coach-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+
+/* Text box with a mic beside it (dictation). */
+.g-say { display: flex; gap: var(--s2); align-items: stretch; }
+.g-say-text { min-height: 84px; font-size: 16px; }
+.g-mic { height: auto; color: var(--muted); }
+.g-mic.is-listening {
+  color: var(--accent-ink); background: var(--accent); border-color: var(--accent);
+  animation: g-mic-pulse 1.2s ease-in-out infinite;
+}
+@keyframes g-mic-pulse { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 25%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .g-mic.is-listening { animation: none; } }
+
+/* Review sheet for dictated sets */
+.g-rv-note {
+  padding: var(--s1) var(--s2); border-left: 3px solid var(--warn); border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.g-rv { display: flex; flex-direction: column; gap: var(--s2); }
+.g-rv-group { display: flex; flex-direction: column; gap: 2px; padding: var(--s1) var(--s3) 2px; border: 1px solid var(--border); border-radius: 12px; }
+.g-rv-head { display: flex; align-items: center; gap: var(--s2); }
+.g-rv-ex { display: flex; align-items: center; gap: 6px; min-height: 38px; padding: 0; background: none; border: 0; font-size: 16px; font-weight: 700; text-align: left; cursor: pointer; }
+.g-rv-ex svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; }
+.g-rv-name { overflow-wrap: anywhere; }
+.g-rv-set { display: flex; align-items: center; gap: 6px; min-height: 46px; }
+.g-rv-set.warm .g-set-n { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+.g-rv-in { position: relative; flex: 1; min-width: 0; }
+.g-rv-in .g-input { min-height: 42px; padding-bottom: 10px; font-size: 17px; }
+.g-input.guess { border-color: var(--warn); }
+.g-rv-w { width: 42px; min-height: 42px; padding: 0; font-weight: 700; }
+.g-rv-w.active { background: color-mix(in srgb, var(--warn) 24%, var(--surface-2)); border-color: var(--warn); color: var(--warn); }
+.g-guess-dot { display: inline-block; width: 9px; height: 9px; border: 1.5px solid var(--warn); border-radius: 3px; vertical-align: -1px; }
+.g-rv-foot { min-height: 30px; }
+.g-rv-add { min-height: 30px; padding: 0 var(--s2); margin-right: calc(var(--s2) * -1); font-size: 13px; color: var(--accent); }
+.g-rv-add svg { width: 16px; height: 16px; }
+
+/* Coach */
+.g-coach-top { display: flex; align-items: flex-start; gap: var(--s3); }
+.g-coach-head { margin-top: 2px; font-size: 18px; font-weight: 750; line-height: 1.25; }
+.g-coach-refresh { flex: none; min-height: 36px; padding: 0 var(--s3); }
+.g-coach { display: flex; flex-direction: column; gap: var(--s3); }
+.g-coach-sec ul, .g-coach-sec ol { display: flex; flex-direction: column; gap: 3px; margin: 3px 0 0; padding-left: 18px; font-size: 14px; }
+.g-coach-sec.up .subtitle { color: var(--accent); }
+.g-coach-sec.warn .subtitle { color: var(--warn); }
+.g-coach-sec.next { padding: var(--s2) var(--s3); background: var(--surface-2); border-radius: 12px; }
+.g-coach-sec.next .subtitle { color: var(--text); }
+
+/* Routine drafts */
+.g-build-btn { color: var(--accent); }
+.g-draft-back { display: flex; align-items: center; gap: var(--s3); width: 100%; text-align: left; cursor: pointer; border-color: var(--accent); }
+.g-drafts { gap: var(--s2); }
+.g-draft { display: flex; flex-direction: column; gap: var(--s1); padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: 12px; }
+.g-draft.saved { opacity: 0.6; }
+.g-draft-go { min-height: 36px; padding: 0 var(--s3); }
+
 /* ---------- Rest timer bar (lives in <body>, above the tab bar) ---------- */
 .rest-bar {
   position: fixed; left: 0; right: 0; z-index: 15;
