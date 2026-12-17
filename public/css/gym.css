@@ -1,0 +1,100 @@
+/* Gym screens. Only feature-specific rules; shared components live in app.css. */
+
+.g-top { display: flex; align-items: center; gap: var(--s2); }
+.g-back { margin-left: calc(var(--s2) * -1); color: var(--text); }
+.g-name {
+  width: 100%; min-height: 44px; padding: 0 var(--s2);
+  background: transparent; border: 1px solid transparent; border-radius: 12px;
+  font-size: 22px; font-weight: 700; letter-spacing: -0.01em;
+}
+.g-name:focus { outline: none; border-color: var(--accent); background: var(--surface); }
+.g-name::placeholder { color: var(--muted); }
+.g-meta { margin-top: calc(var(--s2) * -1); }
+.g-ex-title { font-size: 22px; }
+
+.g-pill {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 var(--s2);
+  border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn);
+}
+.g-pill.done { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
+
+/* Home */
+.g-start { min-height: 52px; font-size: 18px; border-radius: var(--radius); }
+.g-resume { display: flex; flex-direction: column; gap: var(--s2); border-color: var(--accent); }
+.g-resume-name { font-size: 22px; font-weight: 700; }
+.g-resume-btn { margin-top: var(--s1); min-height: 44px; font-size: 16px; }
+.g-hist-card { padding: 0 var(--s3); }
+.g-hist { display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s2) 0; border-bottom: 1px solid var(--border); }
+.g-hist:last-child { border-bottom: 0; }
+.g-hist-name { font-weight: 600; overflow-wrap: anywhere; }
+.g-hist-stats { text-align: right; flex: none; }
+
+/* Exercise cards */
+.g-card { display: flex; flex-direction: column; gap: var(--s2); scroll-margin-top: var(--s4); transition: border-color 0.3s; }
+.g-card.g-highlight { border-color: var(--accent); }
+.g-card-head { align-items: flex-start; }
+.g-ex-name { font-size: 17px; font-weight: 700; min-height: 36px; display: inline-flex; align-items: center; overflow-wrap: anywhere; }
+.g-muscle { font-size: 12px; color: var(--muted); background: var(--surface-2); border-radius: 999px; padding: 2px var(--s2); flex: none; }
+.g-last { margin-top: calc(var(--s2) * -1); }
+
+.g-sets { display: flex; flex-direction: column; }
+.g-set {
+  display: flex; align-items: center; gap: var(--s3); min-height: 40px; width: 100%;
+  background: none; border: 0; border-top: 1px solid var(--border); text-align: left; cursor: pointer;
+}
+.g-set:active { background: var(--surface-2); }
+.g-set-n {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 22px; height: 22px; border-radius: 50%; background: var(--surface-2);
+  font-size: 13px; font-weight: 700; color: var(--muted);
+}
+.g-set-v { flex: 1; font-size: 16px; font-weight: 600; }
+
+/* Add-set row */
+.g-add { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--border); }
+.g-fields { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
+.g-field { display: grid; grid-template-columns: 40px 1fr 40px; gap: var(--s1); min-width: 0; }
+.g-field > .g-label { grid-column: 1 / -1; }
+.g-field > .g-input { order: 2; min-width: 0; }
+.g-label { font-size: 13px; color: var(--muted); }
+.g-input { min-height: 44px; text-align: center; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 0 var(--s2); }
+.g-stepper { display: contents; }
+.g-stepper > :first-child { order: 1; }
+.g-stepper > :last-child { order: 3; }
+.g-step { min-height: 44px; padding: 0; }
+.g-add-btn { min-height: 44px; font-size: 16px; transition: filter 0.15s; }
+.g-add-btn.g-flash { filter: brightness(1.3); }
+
+.g-add-ex { min-height: 44px; border-style: dashed; }
+.g-bottom { margin-top: var(--s2); }
+.g-finish { min-height: 48px; font-size: 17px; }
+.g-delete { min-height: 44px; font-size: 14px; }
+
+/* Sheets */
+.g-sheet-title { font-size: 20px; font-weight: 700; }
+.g-search { min-height: 48px; }
+.g-pick { display: flex; flex-direction: column; min-height: 40dvh; }
+.g-group { padding: var(--s3) 0 var(--s1); }
+.g-pick-item { min-height: 44px; font-size: 16px; }
+.g-create { justify-content: flex-start; min-height: 52px; border-color: var(--accent); color: var(--accent); margin-bottom: var(--s2); }
+.g-kind { min-height: 52px; }
+
+/* Exercise history */
+.g-bests { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
+.g-best { display: flex; flex-direction: column; gap: var(--s1); }
+.g-best-v { font-size: 20px; font-weight: 700; color: var(--accent); }
+.g-session { display: flex; flex-direction: column; gap: var(--s2); }
+.g-session-sets { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); }
+.g-session-sets > div { display: flex; align-items: center; gap: var(--s2); font-size: 15px; }
+
+/* Exercise progress chart */
+.g-chart { display: flex; flex-direction: column; gap: var(--s2); }
+.g-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.g-chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.g-chart-area { fill: color-mix(in srgb, var(--accent) 14%, transparent); }
+.g-chart-dot { fill: var(--accent); }
+.g-chart-label { fill: var(--text); font-size: 12px; font-weight: 700; }
+.g-chart-axis { fill: var(--muted); font-size: 10px; }
+.g-up { color: var(--accent); }
+.g-down { color: var(--danger); }
