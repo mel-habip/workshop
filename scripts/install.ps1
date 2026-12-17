@@ -249,6 +249,6 @@ Write-Host '  2. Make sure Tailscale is switched on.'
 Write-Host '  3. Open the address above in Chrome.'
 Write-Host '  4. Chrome menu (three dots) -> "Add to Home screen" / "Install app".'
 Write-Host ''
-Write-Host 'Your data lives in:  data\workshop.db  (copy that file to back it up).'
+Write-Host 'Your data lives in the  data  folder (copy that whole folder to back it up).'
 Write-Host 'To update the app later, double-click update.bat.'
 exit 0

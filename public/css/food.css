@@ -1,5 +1,8 @@
 /* Food tracker screen. Shared components live in app.css; only food-specific rules here. */
 
+/* Fasted days get one colour everywhere (summary, empty state, both charts). Alias of an app.css token. */
+:root { --fast: var(--protein); }
+
 .food-screen { display: flex; flex-direction: column; gap: var(--s3); }
 .food-screen [data-summary],
 .food-screen [data-entries] { transition: opacity 0.15s; }
@@ -26,6 +29,7 @@
 .food-sum-left-num { font-size: 20px; font-weight: 700; line-height: 1.1; }
 .food-sum-left.is-over { color: var(--danger); }
 .food-sum-left.is-over .small { color: var(--danger); }
+.food-sum-left.is-fasted { color: var(--fast); }
 .food-sum-bar { height: 8px; }
 
 .food-macros { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s3); padding-top: var(--s1); }
@@ -64,6 +68,19 @@
 .food-quick.is-busy .food-ask-send { opacity: 1; }
 .food-quick.is-busy .food-ask { border-color: var(--accent); }
 
+/* Dictation mic: sits between the text and send; pulses in the accent colour while listening. */
+.food-ask-mic { border-radius: 11px; color: var(--muted); }
+.food-ask-mic.is-listening {
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent);
+  animation: food-listen 1.3s ease-in-out infinite;
+}
+.food-ask.is-listening { border-color: var(--accent); }
+@keyframes food-listen {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) { .food-ask-mic.is-listening { animation: none; } }
+
 .food-photo {
   display: flex; align-items: center; gap: var(--s3);
   padding: var(--s2); background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
@@ -98,6 +115,7 @@
 .food-meal-kcal { color: var(--text); font-size: 15px; }
 
 .food-entry { min-height: 46px; }
+.food-entry-thumb { flex: none; width: 38px; height: 38px; object-fit: cover; border-radius: 8px; background: var(--surface-2); }
 .food-entry:active { background: var(--surface-2); }
 .food-entry-name { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .food-entry-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--s2); margin-top: 2px; }
@@ -112,15 +130,46 @@
 .food-c { color: var(--carbs); }
 .food-f { color: var(--fat); }
 
-.food-empty { display: flex; flex-direction: column; align-items: center; gap: var(--s2); padding: var(--s5) var(--s4); text-align: center; }
+.food-empty { display: flex; flex-direction: column; align-items: center; gap: var(--s2); padding: var(--s4); text-align: center; }
 .food-empty .btn { margin-top: var(--s2); }
 .food-empty-icon { display: inline-flex; color: var(--muted); }
-.food-empty-icon svg { width: 36px; height: 36px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.food-empty-icon svg { width: 32px; height: 32px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .food-empty-title { font-weight: 600; }
+
+/* "Fasted this day" toggle (empty day) and the fasted state that replaces the empty state. */
+.food-empty .food-fast-btn { margin-top: var(--s1); min-height: 40px; font-size: 14px; color: var(--fast); }
+.food-fast-btn svg { width: 18px; height: 18px; }
+.food-fast-btn .spinner { width: 16px; height: 16px; }
+.food-fasted {
+  display: flex; align-items: center; gap: var(--s3);
+  border-color: color-mix(in srgb, var(--fast) 45%, var(--border));
+  background: color-mix(in srgb, var(--fast) 9%, var(--surface));
+}
+.food-fasted .food-empty-title { color: var(--fast); }
+.food-fasted-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 36px; height: 36px; border-radius: 50%; color: var(--bg); background: var(--fast);
+}
+.food-fasted-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.food-fast-undo { flex: none; color: var(--text); padding: 0 var(--s3); }
+.food-fast-undo .spinner { width: 16px; height: 16px; }
 
 /* ---------- 7-day chart ---------- */
 .food-week { display: flex; flex-direction: column; gap: var(--s2); }
-.food-week-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); }
+.food-week-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.food-week-side { display: flex; align-items: center; gap: var(--s2); }
+/* 44 px tap target that doesn't make the card taller: negative margins eat the extra height. */
+.food-week-more {
+  min-height: 44px; margin: calc(-1 * var(--s3)) calc(-1 * var(--s2)) calc(-1 * var(--s3)) 0;
+  padding: 0 var(--s2); gap: 0; font-size: 13px; color: var(--accent);
+}
+.food-week-more svg { width: 16px; height: 16px; }
+.food-week-col.is-unlogged .food-week-track { opacity: 0.4; }
+.food-week-col.is-fasted .food-week-track::after {
+  content: ''; position: absolute; left: 50%; bottom: var(--s1); width: 8px; height: 8px;
+  transform: translateX(-50%); border-radius: 50%; background: var(--fast);
+}
+.food-week-col.is-fasted .food-week-day { color: var(--fast); }
 .food-week-chart {
   --wk-val: 16px; --wk-track: 96px; --wk-day: 20px;
   position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--s1);
@@ -150,6 +199,82 @@
   position: absolute; right: 0; bottom: 2px; padding: 0 var(--s1);
   font-size: 10px; font-weight: 600; color: var(--muted); background: var(--surface); border-radius: 4px;
 }
+
+/* ---------- Trends sheet ---------- */
+.food-trend-head { display: flex; align-items: center; gap: var(--s2); }
+.food-trend-ranges { display: flex; gap: var(--s1); flex: none; }
+.food-trend-ranges .chip { min-width: 44px; padding: 0 var(--s2); font-size: 13px; }
+.food-trend-body { display: flex; flex-direction: column; gap: var(--s2); }
+.food-trend-state {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s3);
+  min-height: 320px; color: var(--muted);
+}
+
+.food-trend-chart {
+  position: relative; height: 104px; cursor: pointer; user-select: none; -webkit-user-select: none;
+  touch-action: pan-y; /* vertical swipes scroll the sheet; horizontal drags scrub the chart */
+}
+.food-trend-bars {
+  position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  column-gap: 3px; border-bottom: 1px solid var(--border);
+}
+.food-trend-chart.is-dense .food-trend-bars { column-gap: 1px; }
+.food-trend-col { position: relative; display: flex; align-items: flex-end; justify-content: center; min-width: 0; border-radius: 2px; }
+.food-trend-col > i {
+  display: block; width: 100%; max-width: 24px; height: calc(var(--h, 0) * 1%);
+  border-radius: 3px 3px 0 0; background: var(--accent);
+}
+.food-trend-chart.is-dense .food-trend-col > i { border-radius: 1px 1px 0 0; }
+.food-trend-col.is-under > i { background: color-mix(in srgb, var(--accent) 40%, var(--surface-2)); }
+.food-trend-col.is-over > i { background: var(--warn); }
+.food-trend-col.is-fasted::after {
+  content: ''; position: absolute; left: 50%; bottom: 2px; width: 6px; height: 6px;
+  transform: translateX(-50%); border-radius: 50%; background: var(--fast);
+}
+.food-trend-chart.is-dense .food-trend-col.is-fasted::after { width: 4px; height: 4px; }
+/* The day open on the main screen: a small tick under the baseline (a full-height tint looked like a bar). */
+.food-trend-col.is-current::before {
+  content: ''; position: absolute; left: 50%; bottom: -5px; width: 4px; height: 3px;
+  transform: translateX(-50%); border-radius: 1px; background: var(--text);
+}
+.food-trend-col.is-active { background: color-mix(in srgb, var(--text) 18%, transparent); }
+.food-trend-goal {
+  position: absolute; left: 0; right: 0; bottom: calc(var(--goal, 0) * 1%); z-index: 1; pointer-events: none;
+  border-top: 1px dashed var(--text); opacity: 0.55;
+}
+.food-trend-axis { display: flex; justify-content: space-between; margin-top: calc(-1 * var(--s1)); font-size: 11px; color: var(--muted); }
+
+.food-trend-readout {
+  display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 34px; padding: 0 var(--s3);
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2);
+  font-size: 13px; font-weight: 600; text-align: left; cursor: pointer;
+}
+.food-trend-readout:disabled { cursor: default; background: transparent; border-style: dashed; color: var(--muted); font-weight: 400; }
+.food-trend-open { display: inline-flex; align-items: center; flex: none; color: var(--accent); }
+.food-trend-open svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+.food-trend-legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); font-size: 11px; color: var(--muted); }
+.food-trend-legend > span { display: inline-flex; align-items: center; gap: var(--s1); }
+.food-key { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--accent); }
+.food-key.is-under { background: color-mix(in srgb, var(--accent) 40%, var(--surface-2)); }
+.food-key.is-over { background: var(--warn); }
+.food-key.is-fasted { border-radius: 50%; background: var(--fast); }
+.food-key.is-goal { width: 12px; height: 0; border-radius: 0; background: none; border-top: 1px dashed var(--text); }
+
+.food-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--s1); }
+.food-stat {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  min-width: 0; padding: var(--s2) 2px; border-radius: 10px; background: var(--surface-2); text-align: center;
+}
+.food-stat strong { font-size: 17px; line-height: 1.15; }
+.food-stat > span { font-size: 11px; line-height: 1.15; color: var(--muted); }
+.food-stat-wide { grid-column: span 3; align-items: flex-start; padding: var(--s2); text-align: left; }
+.food-stat-wide strong { font-size: 19px; white-space: nowrap; }
+.food-stat-wide strong small { font-size: 12px; font-weight: 600; color: var(--muted); }
+.food-stat .is-on { color: var(--accent); }
+.food-stat .is-over { color: var(--warn); }
+.food-stat .is-fasted { color: var(--fast); }
+.food-trend-note { font-size: 11px; line-height: 1.35; color: var(--muted); }
 
 /* ---------- Sheets ---------- */
 .food-sheet-title { font-size: 20px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
@@ -190,6 +315,15 @@
 .food-fields-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s2); }
 .food-fields-grid .field > span { display: inline-flex; align-items: center; white-space: nowrap; overflow: hidden; }
 .food-fields-grid .input { padding: var(--s2); text-align: center; }
+
+/* Saved meal photo in the edit sheet, and the tap-to-close full-size viewer above everything. */
+.food-edit-photo { display: block; flex: none; width: 100%; padding: 0; border: 0; border-radius: 12px; background: var(--surface-2); overflow: hidden; cursor: zoom-in; }
+.food-edit-photo img { display: block; width: 100%; height: 190px; object-fit: cover; }
+.food-photo-viewer {
+  position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
+  padding: var(--s3); background: color-mix(in srgb, var(--bg) 92%, transparent); cursor: zoom-out; animation: fade 0.15s;
+}
+.food-photo-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 12px; }
 
 .food-note { display: flex; flex-direction: column; gap: var(--s1); padding: var(--s3); border-radius: 12px; background: var(--surface-2); }
 

@@ -23,7 +23,7 @@ const FoodAnalysis = z.object({ items: z.array(FoodItem) });
 
 const SYSTEM = `You estimate nutrition for a personal food log.
 
-The user describes what they ate in plain language, sends a photo of it, or both. Split it into the individual foods and estimate each one for the amount actually eaten. When the amount is not stated, assume one typical serving and say so in the quantity field. Use standard nutrition database values; for restaurant or branded items use the published figures if you know them. Totals for each item must cover the whole quantity, not per 100 g.
+The user describes what they ate in plain language, sends a photo of it, or both. Split it into the individual foods and estimate each one for the amount actually eaten. When the amount is not stated, assume one typical serving and say so in the quantity field. Use standard nutrition database values; for restaurant or branded items use the published figures if you know them. Totals for each item must cover the whole quantity, not per 100 g. Count every ingredient exactly once: either fold a spread, sauce or topping into the dish it was eaten with, or list it as its own item, never both. The text is often dictated by voice, so ignore filler words and read past obvious mis-hearings.
 
 If the message contains no food or drink, return an empty items list.`;
 

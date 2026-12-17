@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { EXERCISES } from './exercises.js';
 
-const dataDir = path.resolve(process.env.DATA_DIR || 'data');
+export const dataDir = path.resolve(process.env.DATA_DIR || 'data');
 mkdirSync(dataDir, { recursive: true });
 
 export const db = new DatabaseSync(path.join(dataDir, 'workshop.db'));
@@ -35,6 +35,10 @@ db.exec(`
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS food_entries_date ON food_entries(date);
+
+  CREATE TABLE IF NOT EXISTS fasted_days (
+    date TEXT PRIMARY KEY
+  );
 
   CREATE TABLE IF NOT EXISTS ai_usage (
     id            INTEGER PRIMARY KEY,
@@ -74,6 +78,68 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS workout_sets_exercise ON workout_sets(exercise_id);
 `);
 
+// Migrations for databases created before a column existed.
+const foodCols = db.prepare('PRAGMA table_info(food_entries)').all().map((c) => c.name);
+if (!foodCols.includes('photo')) db.exec('ALTER TABLE food_entries ADD COLUMN photo TEXT');
+
+export const photoDir = path.join(dataDir, 'photos');
+mkdirSync(photoDir, { recursive: true });
+
+// ----- Gym additions (routines, workout exercise order, warm-ups, body weight) -----
+const colsOf = (table) => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+const hadWorkoutExercises = colsOf('workout_exercises').length > 0;
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS routines (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    position   INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- sets: JSON array of planned sets [{ weight, reps, minutes, distance, warmup }]
+  CREATE TABLE IF NOT EXISTS routine_exercises (
+    id          INTEGER PRIMARY KEY,
+    routine_id  INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+    exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+    position    INTEGER NOT NULL,
+    sets        TEXT NOT NULL DEFAULT '[]'
+  );
+  CREATE INDEX IF NOT EXISTS routine_exercises_routine ON routine_exercises(routine_id);
+
+  -- The exercises of a workout in display order. plan: JSON planned sets (same shape) or NULL.
+  CREATE TABLE IF NOT EXISTS workout_exercises (
+    id          INTEGER PRIMARY KEY,
+    workout_id  INTEGER NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+    exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+    position    INTEGER NOT NULL,
+    plan        TEXT,
+    UNIQUE (workout_id, exercise_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS body_weight (
+    date TEXT PRIMARY KEY,
+    kg   REAL NOT NULL
+  );
+`);
+
+const exerciseCols = colsOf('exercises');
+if (!exerciseCols.includes('note')) db.exec("ALTER TABLE exercises ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+if (!exerciseCols.includes('rest_seconds')) db.exec('ALTER TABLE exercises ADD COLUMN rest_seconds INTEGER');
+if (!exerciseCols.includes('archived')) db.exec('ALTER TABLE exercises ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+if (!colsOf('workout_sets').includes('warmup')) db.exec('ALTER TABLE workout_sets ADD COLUMN warmup INTEGER NOT NULL DEFAULT 0');
+if (!colsOf('workouts').includes('routine_id')) {
+  db.exec('ALTER TABLE workouts ADD COLUMN routine_id INTEGER REFERENCES routines(id) ON DELETE SET NULL');
+}
+if (!hadWorkoutExercises) {
+  // Older databases kept exercise order implicitly (first set logged). Make it explicit once.
+  db.exec(`
+    INSERT OR IGNORE INTO workout_exercises (workout_id, exercise_id, position)
+    SELECT workout_id, exercise_id, ROW_NUMBER() OVER (PARTITION BY workout_id ORDER BY MIN(id))
+    FROM workout_sets GROUP BY workout_id, exercise_id;
+  `);
+}
+
 const seed = db.prepare('INSERT OR IGNORE INTO exercises (name, muscle, kind) VALUES (?, ?, ?)');
 for (const [name, muscle, kind] of EXERCISES) seed.run(name, muscle, kind || 'strength');
 
@@ -82,16 +148,19 @@ export const DEFAULT_SETTINGS = {
   goal_protein: 150,
   goal_carbs: 220,
   goal_fat: 70,
-  weight_unit: 'lb',
-  distance_unit: 'km',
+  weekly_goal: 4,   // gym: workouts per week
+  rest_seconds: 90, // gym: default rest timer
 };
+
+// Units are fixed by Mel's decision (2026-12-17): kilograms and kilometres, not configurable.
+const FIXED_UNITS = { weight_unit: 'kg', distance_unit: 'km' };
 
 export function getSettings() {
   const out = { ...DEFAULT_SETTINGS };
   for (const row of db.prepare('SELECT key, value FROM settings').all()) {
     if (row.key in out) out[row.key] = JSON.parse(row.value);
   }
-  return out;
+  return { ...out, ...FIXED_UNITS };
 }
 
 export function saveSettings(patch) {

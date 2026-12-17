@@ -34,8 +34,10 @@ home, is reached from an Android phone over Tailscale, and is installed on the p
 ## Layout
 
 ```
-server/index.js      HTTP server: static files + JSON API (the contract below)
-server/db.js         Schema, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
+server/index.js      HTTP server: static files + JSON API (the contract below), food handlers
+server/gym.js        Gym API handlers (exercises, workouts, sets, routines, PRs, overview, body weight);
+                     index.js calls registerGymRoutes(route, helpers)
+server/db.js         Schema + in-place migrations, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
 server/ai.js         analyzeFood({text, image}) -> items[]; records token cost in ai_usage
 server/exercises.js  Seed exercise library
 public/index.html    App shell: #view container + bottom tab bar
@@ -44,6 +46,9 @@ public/css/food.css, gym.css   Feature-specific styles only
 public/js/core.js    Shared helpers (api, esc, toast, sheets, dates, settings cache)
 public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
+public/js/gym/       Gym screens: home.js, workout.js, exercises.js (library + one exercise), routines.js,
+                     rest.js (rest timer bar), charts.js (inline SVG), common.js (formatting, time, picker).
+                     gym.js only re-exports their render functions for main.js.
 public/manifest.webmanifest, sw.js, icons/   PWA install support
 scripts/             Installer helpers and the icon generator
 install.bat          The one thing Mel runs on the laptop
@@ -56,18 +61,38 @@ install.bat          The one thing Mel runs on the laptop
 - **Never exercised yet:** a successful AI food analysis (no API key on the dev PC), live barcode
   scanning with the phone camera, `install.bat` / `update.bat` on a real machine, PWA install on
   Android. Expect first-run fixes in those areas.
+- 2026-12-17: gym expanded: routines (start from one, ghost sets prefilled from last time, one tap to
+  log), rest timer bar, workout clock with editable start/duration, PRs (computed on read), warm-up
+  sets, finish summary with comparison, home overview (week vs goal, streak, 12-week grid, weekly
+  volume, last workout, next routine, recent PRs, sets per muscle), exercise library (edit, note,
+  per-exercise rest, archive), body weight log, reorder/remove exercises in a workout. Tested in the
+  in-app browser at 360 px against a scratch server with demo data, and the schema migration was run
+  against a database created by the previous schema (no rows lost).
+- Reopening a finished workout: within 2 h of finishing it really reopens (clock runs, finishing again
+  stamps a new end); older workouts open in an "Editing" mode on the client only, so their recorded times
+  are kept. Correct times through the time sheet (tap the date/time line).
 - `node scripts/seed-demo.js --reset` fills the local database with a fake month for previews. It
-  wipes food, workouts and AI usage first. Dev PC only; never run it on the laptop.
+  wipes food, workouts, routines, body weight and AI usage first. Dev PC only; never run it on the laptop.
 - Mel's UI feedback: likes the dark, simple theme; wants it dense (little scrolling). Keep paddings
   tight and prefer inline layouts over stacked ones.
-- Ideas not built: undo on toasts (for accidental "log again" taps), body-weight tracking, habit tracker.
+- Ideas not built: undo on toasts (for accidental "log again" taps), habit tracker, supersets,
+  plate calculator, rest-timer notification while the app is in the background (the vibration only
+  fires while the page is open; a timer that ended during sleep is cleared silently on return).
 
 ## Dates and units
 
 - Dates are local calendar days as `YYYY-MM-DD` strings, always computed **on the phone** and sent to
   the server. The server never derives "today".
-- Weights are stored as typed, in the unit from settings (`weight_unit`: `lb` or `kg`). No conversion.
+- Units are fixed: kilograms and kilometres (Mel's decision, 2026-12-17). There is no unit setting in the UI.
+  `GET /api/settings` still returns `weight_unit: "kg"` and `distance_unit: "km"` as constants so screens have one
+  place to read the labels from; `PUT` ignores them.
 - Food macros are grams; calories are kcal.
+- Timestamps (`started_at`, `finished_at`, `created_at`) are stored and returned in UTC as SQLite's
+  `YYYY-MM-DD HH:MM:SS` (what `datetime('now')` writes, no zone letter). Clients parse them as UTC
+  (`parseTs` in `public/js/gym/common.js`) and show local time. Clients send new values as ISO 8601 with
+  a zone (`Date.toISOString()`); the server normalises them. A workout's `date` stays the local day the
+  phone chose; when the start time is edited the phone sends the matching `date` too.
+- Weeks start on Monday (gym overview, streaks).
 
 ## API contract
 
@@ -75,47 +100,106 @@ All JSON. Errors are `{ "error": "human readable message" }` with a 4xx/5xx stat
 shown to Mel as-is in a toast, so write it for a person.
 
 ### Settings and usage
-- `GET /api/settings` -> `{ goal_calories, goal_protein, goal_carbs, goal_fat, weight_unit, distance_unit }`
+- `GET /api/settings` -> `{ goal_calories, goal_protein, goal_carbs, goal_fat, weekly_goal, rest_seconds, weight_unit, distance_unit }`
+  (`weekly_goal`: gym workouts per week, default 4, whole number 1-14; `rest_seconds`: default rest timer, default 90, 10-900)
 - `PUT /api/settings` body: any subset of those keys -> the full settings object
 - `GET /api/status` -> `{ ai_ready: bool, model, usage: { year, calls, cost_usd } }` (usage for the current calendar year, UTC)
 
 ### Food
 A food **item** (not yet saved): `{ name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note }`.
-A food **entry** (saved) is an item plus `{ id, date, meal, source, created_at }`.
+A food **entry** (saved) is an item plus `{ id, date, meal, source, created_at, photo }`. `photo` is a file name or null;
+the image is served at `/photos/<photo>` (files live in `data/photos/`, so backing up means copying the whole `data` folder).
 `meal` is one of `breakfast | lunch | dinner | snack`. `source` is `ai | barcode | manual | relog`.
 
-- `GET /api/food?date=YYYY-MM-DD` -> `{ date, entries: [entry], totals: { calories, protein, carbs, fat, fiber, sugar, health_score } }`
+- `GET /api/food?date=YYYY-MM-DD` -> `{ date, entries: [entry], totals: { calories, protein, carbs, fat, fiber, sugar, health_score }, fasted: bool }`
   (`totals.health_score` is the calorie-weighted average, or null with no entries)
 - `POST /api/food/analyze` body `{ text?, image? }` (`image` is a `data:image/jpeg;base64,...` URL) -> `{ items: [item] }`. Does not save.
-- `POST /api/food` body `{ date, meal, source, items: [item] }` -> `{ entries: [entry] }`
+- `POST /api/food` body `{ date, meal, source, items: [item], image? }` -> `{ entries: [entry] }`. `image` is the same data URL
+  that was sent to analyze; it is stored once and every entry created by the call points at it. Deleting the last entry
+  that uses a photo deletes the file.
 - `PATCH /api/food/:id` body: any subset of entry fields except id/created_at -> `entry`
 - `DELETE /api/food/:id` -> `{ ok: true }`
 - `GET /api/food/recent` -> `{ items: [item] }` up to 15 distinct foods (by name+quantity), most recent first
-- `GET /api/food/history?end=YYYY-MM-DD&days=7` -> `{ days: [{ date, calories, protein, carbs, fat }] }` oldest first, zero-filled
+- `PUT /api/food/day/:date` body `{ fasted: bool }` -> `{ date, fasted }`. Marks a day as deliberately fasted (ate nothing).
+  409 if the day has entries. Saving food on a fasted day clears the mark automatically.
+- `GET /api/food/history?end=YYYY-MM-DD&days=7` -> `{ days: [{ date, entries, fasted, calories, protein, carbs, fat }] }` oldest first,
+  zero-filled, `days` up to 366. `entries` is the number of entries that day. A day with `entries: 0` and `fasted: false` was
+  simply not logged and must be left out of averages; a fasted day counts as a real 0 kcal day.
 - `GET /api/food/barcode/:code` -> `{ name, brand, serving_g, per100: { calories, protein, carbs, fat, fiber, sugar }, health_score, health_note }`
   or 404 when Open Food Facts has no such product. `serving_g` may be null.
 
 ### Gym
-An **exercise**: `{ id, name, muscle, kind }` where `kind` is `strength | cardio`.
-A **set**: `{ id, workout_id, exercise_id, weight, reps, minutes, distance, created_at }` (unused fields null).
+No AI anywhere in the gym. Units are kg and km.
 
-- `GET /api/exercises` -> `{ exercises: [exercise] }` sorted by name
-- `POST /api/exercises` body `{ name, muscle?, kind? }` -> `exercise` (409 if the name exists)
+An **exercise**: `{ id, name, muscle, kind, note, rest_seconds, archived }` where `kind` is `strength | cardio`, `note` is a
+short text shown on its workout card (e.g. seat height), `rest_seconds` overrides the default rest timer (null = default),
+`archived: true` hides it from the picker and library without touching its history.
+A **set**: `{ id, workout_id, exercise_id, weight, reps, minutes, distance, warmup, created_at, pr? }` (unused fields null).
+`warmup: true` sets are excluded from volume, set counts, PRs, bests and charts. `pr` (where returned) is a list of the
+records the set holds: `weight` (heaviest), `e1rm` (Epley `w * (1 + reps/30)`, 1 rep = w), `reps` (most reps at that exact
+weight, bodyweight included), `distance`, `minutes`. PRs are **computed on read** by replaying working sets in workout
+order (date, start time, id, then set id); a set is a PR when it strictly beats every earlier working set of the exercise
+and the exercise was done in at least one earlier workout. Editing or deleting sets therefore never leaves stale badges.
+A **planned set** (routines, workout plans): `{ weight, reps, minutes, distance, warmup }`, values may be null.
+A **workout**: `{ id, date, name, notes, started_at, finished_at, routine_id, duration_s }`. `duration_s` is derived
+(finished - started, null while in progress). `routine_id` links it to the routine it was started from (or saved as).
+
+- `GET /api/exercises` -> `{ exercises: [exercise + { last_date, sessions, best_weight, best_e1rm, best_reps, best_distance, best_minutes }] }`
+  sorted by name, archived included (clients filter). Stats use working sets only.
+- `POST /api/exercises` body `{ name, muscle?, kind?, note?, rest_seconds? }` -> `exercise` (409 if the name exists)
+- `PATCH /api/exercises/:id` body any of `{ name, muscle, kind, note, rest_seconds, archived }` -> `exercise`
+  (409 on a duplicate name, or when changing `kind` of an exercise that already has sets)
 - `GET /api/exercises/:id/last?exclude=WORKOUT_ID` -> `{ workout: { id, date } | null, sets: [set] }` the sets from the most recent other workout that used this exercise
-- `GET /api/exercises/:id/history` -> `{ exercise, sessions: [{ workout_id, date, sets: [set] }] }` newest first, up to 30 sessions
-- `GET /api/workouts` -> `{ workouts: [{ id, date, name, notes, started_at, finished_at, set_count, exercise_count, volume }] }` newest first, up to 200
-- `POST /api/workouts` body `{ date, name? }` -> `workout`
-- `GET /api/workouts/:id` -> `{ workout, sets: [set + { exercise_name, exercise_kind, exercise_muscle }] }` sets in the order logged
-- `PATCH /api/workouts/:id` body any of `{ name, notes, date, finished }` (`finished: true` stamps finished_at, `false` clears it) -> `workout`
-- `DELETE /api/workouts/:id` -> `{ ok: true }` (sets cascade)
-- `POST /api/workouts/:id/sets` body `{ exercise_id, weight?, reps?, minutes?, distance? }` -> `set`
-- `PATCH /api/sets/:id` body any of `{ weight, reps, minutes, distance }` -> `set`
-- `DELETE /api/sets/:id` -> `{ ok: true }`
+- `GET /api/exercises/:id/history` -> `{ exercise, sessions: [{ workout_id, date, name, sets: [set + pr] }] }` newest first, up to 500 sessions
+- `GET /api/workouts` -> `{ workouts: [workout + { set_count, exercise_count, volume, exercise_names, pr_count }] }` newest first, up to 500.
+  `set_count` and `volume` count working sets only; `exercise_names` lists exercises with sets, in workout order (for search).
+- `POST /api/workouts` body `{ date, name?, routine_id?, repeat_of? }` -> `workout`. With `routine_id` the routine's exercises are
+  added in order with its planned sets as the plan; with `repeat_of` (a workout id) that workout's exercises are added with its
+  logged sets as the plan. `name` defaults to the routine's / repeated workout's name. `started_at` is now.
+- `GET /api/workouts/:id` -> `{ workout, exercises: [{ exercise_id, position, plan, name, muscle, kind, note, rest_seconds, archived }],
+  sets: [set + pr + { exercise_name, exercise_kind, exercise_muscle }] }`. `exercises` is the display order; `plan` is the list of
+  planned sets or null (the client then plans from last time's sets). Sets are in the order logged.
+- `PATCH /api/workouts/:id` body any of `{ name, notes, date, started_at, finished_at, finished }` -> `workout`.
+  `started_at` / `finished_at` are ISO times with a zone (`finished_at: null` reopens). `finished: true` stamps finished_at now
+  (unless finished_at is also given), `false` clears it. 400 if the finish would be before the start.
+- `DELETE /api/workouts/:id` -> `{ ok: true }` (sets and the exercise list cascade)
+- `GET /api/workouts/:id/summary` -> `{ workout, duration_s, sets, warmup_sets, exercises, volume, distance, prs: [set + pr + { exercise_name, exercise_kind }],
+  previous: { id, date, name, duration_s, sets, exercises, volume, distance } | null }`. `previous` is the latest earlier workout with sets
+  and the same `routine_id` or the same name.
+- `POST /api/workouts/:id/exercises` body `{ exercise_id }` -> the workout exercise row (201 new, 200 if it was already there)
+- `PUT /api/workouts/:id/exercises` body `{ exercise_ids: [id] }` (all of them, new order) -> `{ exercises: [...] }`
+- `DELETE /api/workouts/:id/exercises/:exerciseId` -> `{ ok: true, workout_prs }` removes the exercise and its sets from the workout
+- `POST /api/workouts/:id/sets` body `{ exercise_id, weight?, reps?, minutes?, distance?, warmup? }` -> `set + { pr, workout_prs }`
+  (adds the exercise to the workout's list if missing)
+- `PATCH /api/sets/:id` body any of `{ weight, reps, minutes, distance, warmup }` -> `set + { pr, workout_prs }`
+- `DELETE /api/sets/:id` -> `{ ok: true, workout_prs }`
+  (`workout_prs` is `{ setId: [types] }` for every PR set in that workout after the change, so the client can repaint all badges)
+
+Routines (a saved list of exercises with planned sets):
+- `GET /api/routines` -> `{ routines: [{ id, name, position, created_at, last_date, times_done, exercises: [{ exercise_id, name, muscle, kind, archived, sets: [planned set] }] }] }`
+- `POST /api/routines` body `{ name, workout_id? , exercises?: [{ exercise_id, sets }] }` -> `routine` (409 on a duplicate name).
+  With `workout_id` the routine copies that workout's exercises in order with its logged sets as targets, and the workout gets the
+  new `routine_id` if it had none.
+- `PATCH /api/routines/:id` body any of `{ name, exercises }` (`exercises` replaces the whole list) -> `routine`
+- `DELETE /api/routines/:id` -> `{ ok: true }` (workouts keep their data; their `routine_id` becomes null)
+
+Overview and body weight:
+- `GET /api/gym/overview?today=YYYY-MM-DD` -> `{ today, week_start, goal, streak, this_week, last_week, days, weeks, muscles, recent_prs, next_routine }`.
+  `days`: 84 entries `{ date, workouts, sets, volume }` from the Monday 11 weeks before this week to this Sunday; `weeks`: 12 entries
+  `{ start, workouts, sets, volume }` oldest first (`this_week` / `last_week` are the last two). `streak`: consecutive weeks with at
+  least `goal` workouts (with sets), ending last week, plus this week once it meets the goal. `muscles`: `[{ muscle, sets }]` working
+  sets this week. `recent_prs`: up to 5 PR sets from the last 30 days, newest per exercise, `set + pr + { date, exercise_name, exercise_kind }`.
+  `next_routine`: `{ id, name, last_date, exercise_count }` the routine done least recently (never-done first), or null.
+- `GET /api/bodyweight` -> `{ entries: [{ date, kg }] }` newest first, up to 1000 (one value per day)
+- `PUT /api/bodyweight/:date` body `{ kg }` -> `{ date, kg }` creates or replaces that day (20-400 kg, stored to 0.1)
+- `DELETE /api/bodyweight/:date` -> `{ ok: true }`
 
 ## Frontend conventions
 
 - Screens are ES modules exporting `render(view, params)`; `view` is the `#view` element, already
-  emptied. `main.js` maps hashes: `#food`, `#gym`, `#workout/ID`, `#exercise/ID`, `#settings`.
+  emptied. `main.js` maps hashes: `#food`, `#gym`, `#workout/ID`, `#exercises`, `#exercise/ID`, `#routines`, `#settings`.
+- UI that must outlive a screen change (the gym rest timer bar) is appended to `<body>`, not `#view`, and keeps its state in
+  `localStorage` as absolute timestamps; `main.js` re-imports `gym/rest.js` at startup when a timer is stored.
 - Import helpers from `./core.js`; do not re-implement fetch, escaping, toasts or sheets.
 - Anything that came from the user, the AI or Open Food Facts goes through `esc()` before it touches
   `innerHTML`.

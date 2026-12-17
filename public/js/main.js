@@ -6,6 +6,8 @@ const routes = {
   gym: { tab: 'gym', load: () => import('./gym.js').then((m) => m.render) },
   workout: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderWorkout) },
   exercise: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderExercise) },
+  exercises: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderLibrary) },
+  routines: { tab: 'gym', load: () => import('./gym.js').then((m) => m.renderRoutines) },
   settings: { tab: 'settings', load: () => import('./settings.js').then((m) => m.render) },
 };
 
@@ -39,6 +41,11 @@ async function route() {
 
 window.addEventListener('hashchange', route);
 route();
+
+// A rest timer that was running before a reload shows up again on any screen.
+try {
+  if (localStorage.getItem('gym.rest')) import('./gym/rest.js');
+} catch { /* storage unavailable */ }
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

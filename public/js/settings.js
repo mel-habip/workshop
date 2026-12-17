@@ -1,4 +1,4 @@
-// Settings screen: daily goals, units, and AI food-logging status.
+// Settings screen: daily goals and AI food-logging status. Units are fixed (kg, km) by design.
 import { api, esc, $, toast, attempt, getSettings, updateSettings, fmtNum } from './core.js';
 
 const GOALS = [
@@ -8,28 +8,19 @@ const GOALS = [
   { key: 'goal_fat', label: 'Fat (g)' },
 ];
 
-const UNITS = [
-  { key: 'weight_unit', title: 'Weight', options: [['lb', 'lb'], ['kg', 'kg']] },
-  { key: 'distance_unit', title: 'Distance', options: [['km', 'km'], ['mi', 'mi']] },
-];
-
 export async function render(view) {
   view.innerHTML = `
     <h1 class="title">Settings</h1>
 
     <section class="card stack" id="goals-card">
       <h2 class="subtitle">Daily goals</h2>
-      <div class="stack" id="goal-fields"></div>
+      <div id="goal-fields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--s2) var(--s3)"></div>
       <button class="btn btn-primary btn-block" id="save-goals">Save goals</button>
     </section>
 
-    <section class="card stack" id="units-card">
-      <h2 class="subtitle">Units</h2>
-      ${UNITS.map((u) => `
-        <div class="stack">
-          <span class="small muted">${esc(u.title)}</span>
-          <div class="chips" role="group" aria-label="${esc(u.title)} unit" data-unit-group="${esc(u.key)}"></div>
-        </div>`).join('')}
+    <section class="card stack" id="gym-card">
+      <h2 class="subtitle">Gym</h2>
+      <div id="gym-fields" class="stack"></div>
     </section>
 
     <section class="card stack" id="ai-card">
@@ -37,7 +28,52 @@ export async function render(view) {
       <div id="ai-body" class="stack"><p class="muted small">Checking status...</p></div>
     </section>`;
 
-  await Promise.all([fillGoals(view), fillUnits(view), fillStatus(view)]);
+  await Promise.all([fillGoals(view), fillGym(view), fillStatus(view)]);
+}
+
+/* ---------- Gym: weekly goal and default rest (saved on tap) ---------- */
+
+const REST_CHOICES = [60, 90, 120, 180];
+
+async function fillGym(view) {
+  const box = $('#gym-fields', view);
+  const s = await attempt(() => getSettings());
+  if (!s) return;
+  let goal = s.weekly_goal ?? 4;
+  const paint = () => {
+    const rest = getSettingsSync().rest_seconds ?? 90;
+    box.innerHTML = `
+      <div class="row between">
+        <span>Workouts per week</span>
+        <span class="row" style="gap:var(--s2)">
+          <button class="btn btn-icon" data-goal="-1" aria-label="Fewer" ${goal <= 1 ? 'disabled' : ''}>−</button>
+          <span class="num" style="min-width:24px;text-align:center;font-weight:700;font-size:18px">${esc(goal)}</span>
+          <button class="btn btn-icon" data-goal="1" aria-label="More" ${goal >= 14 ? 'disabled' : ''}>+</button>
+        </span>
+      </div>
+      <div class="row between wrap" style="gap:var(--s2)">
+        <span>Default rest</span>
+        <span class="row" style="gap:var(--s1)">${REST_CHOICES.map((r) => `
+          <button class="chip${r === rest ? ' active' : ''}" data-rest="${r}">${r}s</button>`).join('')}</span>
+      </div>`;
+    for (const b of box.querySelectorAll('[data-goal]')) {
+      b.onclick = () => attempt(async () => {
+        goal = Math.min(14, Math.max(1, goal + Number(b.dataset.goal)));
+        latest = await updateSettings({ weekly_goal: goal });
+        paint();
+      });
+    }
+    for (const b of box.querySelectorAll('[data-rest]')) {
+      b.onclick = () => attempt(async () => {
+        latest = await updateSettings({ rest_seconds: Number(b.dataset.rest) });
+        paint();
+        toast('Saved');
+      });
+    }
+  };
+  let latest = s;
+  const getSettingsSync = () => latest;
+  paint();
 }
 
 /* ---------- Daily goals ---------- */
@@ -64,32 +100,6 @@ async function fillGoals(view) {
     await updateSettings(patch);
     toast('Saved');
   });
-}
-
-/* ---------- Units ---------- */
-
-async function fillUnits(view) {
-  const settings = await attempt(() => getSettings());
-  for (const u of UNITS) {
-    const group = $(`[data-unit-group="${u.key}"]`, view);
-    const current = settings?.[u.key];
-    group.innerHTML = u.options.map(([value, label]) => `
-      <button class="chip${value === current ? ' active' : ''}" data-value="${esc(value)}"
-              aria-pressed="${value === current}">${esc(label)}</button>`).join('');
-
-    for (const btn of group.querySelectorAll('.chip')) {
-      btn.onclick = async () => {
-        const saved = await attempt(() => updateSettings({ [u.key]: btn.dataset.value }));
-        if (!saved) return;
-        for (const b of group.querySelectorAll('.chip')) {
-          const on = b.dataset.value === saved[u.key];
-          b.classList.toggle('active', on);
-          b.setAttribute('aria-pressed', String(on));
-        }
-        toast('Saved');
-      };
-    }
-  }
 }
 
 /* ---------- AI status and usage ---------- */

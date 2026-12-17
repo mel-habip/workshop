@@ -1,10 +1,12 @@
 import './env.js'; // must stay first: loads .env before db.js reads DATA_DIR
 import http from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, getSettings, saveSettings } from './db.js';
+import { db, getSettings, saveSettings, DEFAULT_SETTINGS, photoDir } from './db.js';
 import { analyzeFood, hasCredentials, AiError } from './ai.js';
+import { registerGymRoutes } from './gym.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const MAX_BODY = 10 * 1024 * 1024;
@@ -69,27 +71,22 @@ function cleanItem(raw) {
 
 // ---------- row mappers ----------
 
-const FOOD_COLS = 'id, date, meal, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source, created_at';
+const FOOD_COLS = 'id, date, meal, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source, created_at, photo';
 const getFood = (id) => db.prepare(`SELECT ${FOOD_COLS} FROM food_entries WHERE id = ?`).get(id);
-const getWorkout = (id) => db.prepare('SELECT * FROM workouts WHERE id = ?').get(id);
-const getSet = (id) => db.prepare('SELECT * FROM workout_sets WHERE id = ?').get(id);
-const getExercise = (id) => db.prepare('SELECT * FROM exercises WHERE id = ?').get(id);
 const plain = (row) => (row ? { ...row } : row); // node:sqlite rows have a null prototype
 
 // ---------- settings / status ----------
 
 function putSettings(body) {
   const patch = obj(body);
-  const defaults = getSettings();
   for (const [k, v] of Object.entries(patch)) {
-    if (!(k in defaults)) continue;
-    if (typeof defaults[k] === 'number') {
-      num(v, k);
-    } else if (k === 'weight_unit' && !['lb', 'kg'].includes(v)) {
-      throw bad('Weight unit must be lb or kg.');
-    } else if (k === 'distance_unit' && !['km', 'mi'].includes(v)) {
-      throw bad('Distance unit must be km or mi.');
-    }
+    if (k in DEFAULT_SETTINGS) num(v, k);
+  }
+  if ('weekly_goal' in patch && (!Number.isInteger(patch.weekly_goal) || patch.weekly_goal < 1 || patch.weekly_goal > 14)) {
+    throw bad('The weekly workout goal must be a whole number from 1 to 14.');
+  }
+  if ('rest_seconds' in patch && (!Number.isInteger(patch.rest_seconds) || patch.rest_seconds < 10 || patch.rest_seconds > 900)) {
+    throw bad('Rest time must be between 10 and 900 seconds.');
   }
   return saveSettings(patch);
 }
@@ -134,7 +131,25 @@ function dayTotals(entries) {
 function listFood({ query }) {
   const date = reqDate(query.get('date'));
   const entries = db.prepare(`SELECT ${FOOD_COLS} FROM food_entries WHERE date = ? ORDER BY id`).all(date).map(plain);
-  return { date, entries, totals: dayTotals(entries) };
+  return { date, entries, totals: dayTotals(entries), fasted: isFasted(date) };
+}
+
+const isFasted = (date) => Boolean(db.prepare('SELECT 1 FROM fasted_days WHERE date = ?').get(date));
+
+// A fasted day is an explicit "I ate nothing" mark, so trends can tell it apart from a day that was
+// simply not logged. It cannot coexist with food entries: logging food clears it (see createFood).
+function putDay({ params, body }) {
+  const date = reqDate(params.date);
+  const { fasted } = obj(body);
+  if (typeof fasted !== 'boolean') throw bad('fasted must be true or false.');
+  if (fasted) {
+    const has = db.prepare('SELECT 1 FROM food_entries WHERE date = ? LIMIT 1').get(date);
+    if (has) throw new HttpError(409, 'This day already has food logged, so it cannot be marked as fasted.');
+    db.prepare('INSERT OR IGNORE INTO fasted_days (date) VALUES (?)').run(date);
+  } else {
+    db.prepare('DELETE FROM fasted_days WHERE date = ?').run(date);
+  }
+  return { date, fasted };
 }
 
 async function analyze({ body }) {
@@ -150,7 +165,32 @@ async function analyze({ body }) {
   }
 }
 
-function createFood({ body }) {
+const PHOTO_NAME = /^[0-9a-f-]{36}\.(jpg|png|webp)$/;
+const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+// Meal photos are kept as plain files in data/photos; entries store just the file name.
+async function savePhoto(image) {
+  if (image == null || image === '') return null;
+  const m = typeof image === 'string' ? /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(image) : null;
+  if (!m) throw bad('The photo could not be read.');
+  const name = `${randomUUID()}.${PHOTO_EXT[m[1]]}`;
+  await writeFile(path.join(photoDir, name), Buffer.from(m[2], 'base64'));
+  return name;
+}
+
+async function deleteFood({ params }) {
+  const id = reqId(params.id, 'Food entry');
+  const cur = getFood(id);
+  if (!cur) throw notFound('Food entry');
+  db.prepare('DELETE FROM food_entries WHERE id = ?').run(id);
+  // One photo can belong to several entries from the same meal; remove the file with the last one.
+  if (cur.photo && !db.prepare('SELECT 1 FROM food_entries WHERE photo = ? LIMIT 1').get(cur.photo)) {
+    await unlink(path.join(photoDir, cur.photo)).catch(() => {});
+  }
+  return { ok: true };
+}
+
+async function createFood({ body }) {
   const b = obj(body);
   const date = reqDate(b.date);
   if (!MEALS.includes(b.meal)) throw bad('Meal must be breakfast, lunch, dinner or snack.');
@@ -158,18 +198,20 @@ function createFood({ body }) {
   if (!SOURCES.includes(source)) throw bad('Source must be ai, barcode, manual or relog.');
   if (!Array.isArray(b.items) || b.items.length === 0) throw bad('Add at least one food to save.');
   const items = b.items.map(cleanItem);
+  const photo = await savePhoto(b.image);
 
   const ins = db.prepare(
-    `INSERT INTO food_entries (date, meal, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO food_entries (date, meal, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source, photo)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const ids = [];
   db.exec('BEGIN');
   try {
     for (const i of items) {
-      const r = ins.run(date, b.meal, i.name, i.quantity, i.calories, i.protein, i.carbs, i.fat, i.fiber, i.sugar, i.health_score, i.health_note, source);
+      const r = ins.run(date, b.meal, i.name, i.quantity, i.calories, i.protein, i.carbs, i.fat, i.fiber, i.sugar, i.health_score, i.health_note, source, photo);
       ids.push(Number(r.lastInsertRowid));
     }
+    db.prepare('DELETE FROM fasted_days WHERE date = ?').run(date);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -209,14 +251,6 @@ function patchFood({ params, body }) {
   return plain(getFood(id));
 }
 
-function deleteById(table, what) {
-  return ({ params }) => {
-    const id = reqId(params.id, what);
-    if (db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id).changes === 0) throw notFound(what);
-    return { ok: true };
-  };
-}
-
 function recentFood() {
   const rows = db.prepare(
     `SELECT name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note
@@ -237,15 +271,23 @@ function foodHistory({ query }) {
   for (let i = days - 1; i >= 0; i--) dates.push(new Date(endMs - i * 86400000).toISOString().slice(0, 10));
 
   const rows = db.prepare(
-    `SELECT date, SUM(calories) AS calories, SUM(protein) AS protein, SUM(carbs) AS carbs, SUM(fat) AS fat
+    `SELECT date, COUNT(*) AS entries, SUM(calories) AS calories, SUM(protein) AS protein, SUM(carbs) AS carbs, SUM(fat) AS fat
      FROM food_entries WHERE date >= ? AND date <= ? GROUP BY date`,
   ).all(dates[0], end);
   const byDate = new Map(rows.map((r) => [r.date, r]));
+  const fasted = new Set(
+    db.prepare('SELECT date FROM fasted_days WHERE date >= ? AND date <= ?').all(dates[0], end).map((r) => r.date),
+  );
   const r1 = (n) => Math.round(n * 10) / 10;
   return {
     days: dates.map((date) => {
       const r = byDate.get(date);
-      return { date, calories: r ? r1(r.calories) : 0, protein: r ? r1(r.protein) : 0, carbs: r ? r1(r.carbs) : 0, fat: r ? r1(r.fat) : 0 };
+      return {
+        date,
+        entries: r ? r.entries : 0,
+        fasted: !r && fasted.has(date),
+        calories: r ? r1(r.calories) : 0, protein: r ? r1(r.protein) : 0, carbs: r ? r1(r.carbs) : 0, fat: r ? r1(r.fat) : 0,
+      };
     }),
   };
 }
@@ -298,150 +340,6 @@ async function barcode({ params }) {
   };
 }
 
-// ---------- gym ----------
-
-function listExercises() {
-  return { exercises: db.prepare('SELECT id, name, muscle, kind FROM exercises ORDER BY name COLLATE NOCASE').all().map(plain) };
-}
-
-function createExercise({ body }) {
-  const b = obj(body);
-  const name = str(b.name ?? '', 'name');
-  if (!name) throw bad('Give the exercise a name.');
-  const muscle = str(b.muscle ?? '', 'muscle');
-  const kind = b.kind ?? 'strength';
-  if (!['strength', 'cardio'].includes(kind)) throw bad('Kind must be strength or cardio.');
-  if (db.prepare('SELECT 1 FROM exercises WHERE name = ?').get(name)) {
-    throw new HttpError(409, `An exercise called "${name}" already exists.`);
-  }
-  const r = db.prepare('INSERT INTO exercises (name, muscle, kind) VALUES (?, ?, ?)').run(name, muscle, kind);
-  return [201, plain(getExercise(Number(r.lastInsertRowid)))];
-}
-
-function lastForExercise({ params, query }) {
-  const id = reqId(params.id, 'Exercise');
-  if (!getExercise(id)) throw notFound('Exercise');
-  const ex = query.get('exclude');
-  const exclude = ex && /^\d+$/.test(ex) ? Number(ex) : -1;
-  const workout = db.prepare(
-    `SELECT w.id, w.date FROM workouts w
-     WHERE w.id != ? AND EXISTS (SELECT 1 FROM workout_sets s WHERE s.workout_id = w.id AND s.exercise_id = ?)
-     ORDER BY w.date DESC, w.id DESC LIMIT 1`,
-  ).get(exclude, id);
-  if (!workout) return { workout: null, sets: [] };
-  const sets = db.prepare('SELECT * FROM workout_sets WHERE workout_id = ? AND exercise_id = ? ORDER BY id').all(workout.id, id);
-  return { workout: plain(workout), sets: sets.map(plain) };
-}
-
-function exerciseHistory({ params }) {
-  const id = reqId(params.id, 'Exercise');
-  const exercise = getExercise(id);
-  if (!exercise) throw notFound('Exercise');
-  const workouts = db.prepare(
-    `SELECT w.id, w.date FROM workouts w
-     WHERE EXISTS (SELECT 1 FROM workout_sets s WHERE s.workout_id = w.id AND s.exercise_id = ?)
-     ORDER BY w.date DESC, w.id DESC LIMIT 30`,
-  ).all(id);
-  const setsStmt = db.prepare('SELECT * FROM workout_sets WHERE workout_id = ? AND exercise_id = ? ORDER BY id');
-  return {
-    exercise: plain(exercise),
-    sessions: workouts.map((w) => ({ workout_id: w.id, date: w.date, sets: setsStmt.all(w.id, id).map(plain) })),
-  };
-}
-
-function listWorkouts() {
-  const rows = db.prepare(
-    `SELECT w.id, w.date, w.name, w.notes, w.started_at, w.finished_at,
-            COUNT(s.id) AS set_count,
-            COUNT(DISTINCT s.exercise_id) AS exercise_count,
-            COALESCE(SUM(s.weight * s.reps), 0) AS volume
-     FROM workouts w LEFT JOIN workout_sets s ON s.workout_id = w.id
-     GROUP BY w.id ORDER BY w.date DESC, w.id DESC LIMIT 200`,
-  ).all();
-  return { workouts: rows.map(plain) };
-}
-
-function createWorkout({ body }) {
-  const b = obj(body);
-  const date = reqDate(b.date);
-  const name = b.name == null ? '' : str(b.name, 'name');
-  const r = db.prepare('INSERT INTO workouts (date, name) VALUES (?, ?)').run(date, name || 'Workout');
-  return [201, plain(getWorkout(Number(r.lastInsertRowid)))];
-}
-
-function showWorkout({ params }) {
-  const id = reqId(params.id, 'Workout');
-  const workout = getWorkout(id);
-  if (!workout) throw notFound('Workout');
-  const sets = db.prepare(
-    `SELECT s.*, e.name AS exercise_name, e.kind AS exercise_kind, e.muscle AS exercise_muscle
-     FROM workout_sets s JOIN exercises e ON e.id = s.exercise_id WHERE s.workout_id = ? ORDER BY s.id`,
-  ).all(id);
-  return { workout: plain(workout), sets: sets.map(plain) };
-}
-
-function patchWorkout({ params, body }) {
-  const id = reqId(params.id, 'Workout');
-  if (!getWorkout(id)) throw notFound('Workout');
-  const b = obj(body);
-  const sets = [];
-  const vals = [];
-  if ('name' in b) {
-    const name = str(b.name, 'name');
-    sets.push('name = ?');
-    vals.push(name || 'Workout');
-  }
-  if ('notes' in b) {
-    sets.push('notes = ?');
-    vals.push(str(b.notes, 'notes'));
-  }
-  if ('date' in b) {
-    sets.push('date = ?');
-    vals.push(reqDate(b.date));
-  }
-  if ('finished' in b) {
-    if (typeof b.finished !== 'boolean') throw bad('finished must be true or false.');
-    sets.push(b.finished ? "finished_at = datetime('now')" : 'finished_at = NULL');
-  }
-  if (sets.length) db.prepare(`UPDATE workouts SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
-  return plain(getWorkout(id));
-}
-
-function cleanSetFields(b, keys) {
-  const out = {};
-  for (const k of keys) {
-    if (!(k in b)) continue;
-    const v = optNum(b[k], k);
-    if (k === 'reps' && v != null && !Number.isInteger(v)) throw bad('reps must be a whole number.');
-    out[k] = v;
-  }
-  return out;
-}
-
-function createSet({ params, body }) {
-  const workoutId = reqId(params.id, 'Workout');
-  if (!getWorkout(workoutId)) throw notFound('Workout');
-  const b = obj(body);
-  const exerciseId = Number.isInteger(b.exercise_id) ? b.exercise_id : null;
-  if (exerciseId == null || !getExercise(exerciseId)) throw notFound('Exercise');
-  const f = cleanSetFields(b, ['weight', 'reps', 'minutes', 'distance']);
-  const r = db.prepare(
-    'INSERT INTO workout_sets (workout_id, exercise_id, weight, reps, minutes, distance) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(workoutId, exerciseId, f.weight ?? null, f.reps ?? null, f.minutes ?? null, f.distance ?? null);
-  return [201, plain(getSet(Number(r.lastInsertRowid)))];
-}
-
-function patchSet({ params, body }) {
-  const id = reqId(params.id, 'Set');
-  if (!getSet(id)) throw notFound('Set');
-  const f = cleanSetFields(obj(body), ['weight', 'reps', 'minutes', 'distance']);
-  const keys = Object.keys(f);
-  if (keys.length) {
-    db.prepare(`UPDATE workout_sets SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => f[k]), id);
-  }
-  return plain(getSet(id));
-}
-
 // ---------- routing ----------
 
 const ROUTES = [];
@@ -461,21 +359,11 @@ route('POST', '/api/food', createFood);
 route('GET', '/api/food/recent', recentFood);
 route('GET', '/api/food/history', foodHistory);
 route('GET', '/api/food/barcode/:code', barcode);
+route('PUT', '/api/food/day/:date', putDay);
 route('PATCH', '/api/food/:id', patchFood);
-route('DELETE', '/api/food/:id', deleteById('food_entries', 'Food entry'));
+route('DELETE', '/api/food/:id', deleteFood);
 
-route('GET', '/api/exercises', listExercises);
-route('POST', '/api/exercises', createExercise);
-route('GET', '/api/exercises/:id/last', lastForExercise);
-route('GET', '/api/exercises/:id/history', exerciseHistory);
-route('GET', '/api/workouts', listWorkouts);
-route('POST', '/api/workouts', createWorkout);
-route('GET', '/api/workouts/:id', showWorkout);
-route('PATCH', '/api/workouts/:id', patchWorkout);
-route('DELETE', '/api/workouts/:id', deleteById('workouts', 'Workout'));
-route('POST', '/api/workouts/:id/sets', createSet);
-route('PATCH', '/api/sets/:id', patchSet);
-route('DELETE', '/api/sets/:id', deleteById('workout_sets', 'Set'));
+registerGymRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, optNum, str, obj, plain });
 
 function send(res, status, data) {
   const body = JSON.stringify(data);
@@ -544,8 +432,16 @@ async function serveStatic(req, res, url) {
   }
   if (rel.includes('\0')) throw bad('Bad URL.');
   if (rel.endsWith('/')) rel += 'index.html';
-  const file = path.resolve(PUBLIC_DIR, '.' + rel);
-  if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + path.sep)) throw new HttpError(403, 'Forbidden.');
+  let file;
+  const isPhoto = rel.startsWith('/photos/');
+  if (isPhoto) {
+    const name = rel.slice('/photos/'.length);
+    if (!PHOTO_NAME.test(name)) throw new HttpError(404, 'Not found');
+    file = path.join(photoDir, name);
+  } else {
+    file = path.resolve(PUBLIC_DIR, '.' + rel);
+    if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + path.sep)) throw new HttpError(403, 'Forbidden.');
+  }
 
   let data;
   try {
@@ -559,7 +455,7 @@ async function serveStatic(req, res, url) {
   res.writeHead(200, {
     'Content-Type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
     'Content-Length': data.length,
-    'Cache-Control': 'no-cache',
+    'Cache-Control': isPhoto ? 'private, max-age=31536000, immutable' : 'no-cache',
   });
   res.end(req.method === 'HEAD' ? undefined : data);
 }

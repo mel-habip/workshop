@@ -27,7 +27,7 @@ Double-click **update.bat**. (With a ZIP download, download a new ZIP and copy i
 
 ## Backing up
 
-Copy `data\workshop.db` somewhere safe. That one file is all your data.
+Copy the whole `data` folder somewhere safe. It holds everything: the database (`workshop.db`) and your meal photos (`photos`).
 
 ## What it costs
 

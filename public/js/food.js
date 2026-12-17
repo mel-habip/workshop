@@ -1,5 +1,7 @@
-// Food tracker screen: day header, daily summary, quick add (text / photo / barcode / recent chips /
-// manual), the day's entries grouped by meal, and a 7-day calories chart.
+// Food tracker screen: day header, daily summary, quick add (text with optional dictation / photo /
+// barcode / recent chips / manual), the day's entries grouped by meal (or a "fasted" mark on an empty
+// day), a 7-day calories chart, and a Trends sheet for 7-120 days. Meal photos sent for analysis are
+// saved with the entries and shown as thumbnails in the list and large in the edit sheet.
 // Contract: CLAUDE.md -> "API contract" -> Food. Everything from the user, the AI or Open Food Facts
 // goes through esc() before it reaches innerHTML.
 import {
@@ -26,7 +28,20 @@ const ICON = {
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   plate: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
+  box: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
 };
+
+// Web Speech API (Chrome on Android has it; audio goes to the browser's speech service, not the AI).
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
+// Trends sheet ranges in days. One history request per sheet open fetches TREND_FETCH_DAYS (the
+// server maximum) and every range is a slice of it, so switching ranges is instant and the streak can
+// look back a whole year.
+const TREND_RANGES = [7, 30, 90, 120];
+const TREND_FETCH_DAYS = 366;
+const ON_TARGET_BAND = 0.1; // "on target" = within +/-10% of goal_calories
 
 /* ---------- Module state (survives re-renders and tab switches) ---------- */
 
@@ -36,7 +51,11 @@ const state = {
   draftText: '',
   draftImage: null, // downscaled JPEG data URL waiting to be analysed
   analysing: false,
+  trendDays: 30, // last range picked in the Trends sheet
 };
+
+/** Live dictation, if any. `rec` stays set until the recognizer ends so final words still land. */
+const dictation = { rec: null, stopping: false };
 
 /** Per-render UI handle. Replaced on every render(); `alive()` says whether it is still on screen. */
 let ui = null;
@@ -73,6 +92,28 @@ function defaultMeal(now = new Date()) {
 }
 const mealOf = (entry) => (MEALS.includes(entry.meal) ? entry.meal : 'snack');
 
+/** Entries on a history day (falls back to "has calories" if the server omits the count). */
+function entriesOf(d) {
+  const n = Number(d?.entries);
+  if (Number.isFinite(n)) return n;
+  return Number(d?.calories) > 0 ? 1 : 0;
+}
+/**
+ * What a history day was: 'eat' (has entries; refined to on/over/under when a goal is set),
+ * 'fasted' (marked, ate nothing) or 'none' (simply not logged - left out of averages).
+ */
+function dayKind(d, goal) {
+  if (entriesOf(d) > 0) {
+    if (!(goal > 0)) return 'eat';
+    const cal = Number(d.calories) || 0;
+    if (cal > goal * (1 + ON_TARGET_BAND)) return 'over';
+    if (cal < goal * (1 - ON_TARGET_BAND)) return 'under';
+    return 'on';
+  }
+  return d?.fasted ? 'fasted' : 'none';
+}
+const shortDate = (str) => parseDate(str).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
 /** Normalise anything item-shaped (AI result, recent item, entry) into a clean item for POST /api/food. */
 function toItem(src) {
   const num = (v, digits = 1) => {
@@ -99,13 +140,14 @@ function toItem(src) {
 export async function render(view) {
   const today = todayStr();
   if (state.followToday || state.date > today) state.date = today;
+  abortDictation(); // a dictation from a previous render would write into a detached input
 
   const root = document.createElement('div');
   root.className = 'food-screen';
   root.innerHTML = shellHtml();
   view.append(root);
 
-  ui = { root, token: 0, day: null, settings: null, recent: [], history: null, relogging: new Set() };
+  ui = { root, token: 0, day: null, settings: null, recent: [], history: null, relogging: new Set(), fastBusy: false };
 
   root.addEventListener('click', onClick);
   $('[data-ask]', root).addEventListener('submit', (e) => { e.preventDefault(); analyse(); });
@@ -113,6 +155,8 @@ export async function render(view) {
   text.value = state.draftText;
   text.addEventListener('input', () => { state.draftText = text.value; });
   $('[data-file]', root).addEventListener('change', onPhotoPicked);
+  // Tapping the mic must not steal focus from the text box (keeps the keyboard state as it was).
+  $('[data-mic]', root).addEventListener('mousedown', (e) => e.preventDefault());
 
   syncQuick();
   renderHeader();
@@ -128,6 +172,8 @@ function shellHtml() {
       <form class="food-ask" data-ask autocomplete="off">
         <input class="food-ask-input" data-text type="text" enterkeyhint="send" autocapitalize="sentences"
           maxlength="500" placeholder="What did you eat?" aria-label="What did you eat?">
+        <button class="btn btn-ghost btn-icon food-ask-mic" data-mic data-act="mic" type="button"
+          aria-label="Dictate what you ate" aria-pressed="false" hidden>${ICON.mic}</button>
         <button class="btn btn-primary btn-icon food-ask-send" data-send type="submit" aria-label="Work out nutrition">${ICON.send}</button>
       </form>
       <div class="food-photo" data-photo hidden>
@@ -170,6 +216,10 @@ function onClick(e) {
     case 'barcode': openBarcodeSheet(); break;
     case 'manual': openManualSheet(); break;
     case 'relog': relog(Number(el.dataset.idx), el); break;
+    case 'mic': toggleDictation(); break;
+    case 'fast': setFasted(true); break;
+    case 'unfast': setFasted(false); break;
+    case 'trends': openTrendsSheet(); break;
     case 'entry': {
       const entry = ui.day?.entries?.find((x) => String(x.id) === el.dataset.id);
       if (entry) openEditSheet(entry);
@@ -225,7 +275,8 @@ async function refresh() {
   const settings = await settingsP;
   if (token !== u.token || !alive(u)) return;
   u.root.classList.remove('is-loading');
-  u.day = { entries: Array.isArray(day?.entries) ? day.entries : [], totals: day?.totals || {} };
+  const entries = Array.isArray(day?.entries) ? day.entries : [];
+  u.day = { entries, totals: day?.totals || {}, fasted: Boolean(day?.fasted) && !entries.length };
   u.settings = settings;
   renderSummary();
   renderEntries();
@@ -285,7 +336,11 @@ function renderSummary() {
         <div class="food-sum-eaten num">${kcal(eaten)}</div>
         <div class="small muted">${goal > 0 ? `of ${kcal(goal)} kcal` : 'kcal eaten'}</div>
       </div>
-      ${goal > 0 ? `
+      ${ui.day?.fasted ? `
+        <div class="food-sum-left is-fasted">
+          <div class="food-sum-left-num">Fasted</div>
+          <div class="small">0 kcal day</div>
+        </div>` : goal > 0 ? `
         <div class="food-sum-left ${over ? 'is-over' : ''}">
           <div class="food-sum-left-num num">${kcal(Math.abs(diff))}</div>
           <div class="small">${over ? 'kcal over' : 'kcal left'}</div>
@@ -336,11 +391,30 @@ function renderEntries() {
   const entries = ui.day?.entries || [];
   if (!entries.length) {
     const isToday = state.date === todayStr();
+    const busy = ui.fastBusy;
+    if (ui.day?.fasted) {
+      // An intentional fast, not an empty day. Logging food clears the mark on the server.
+      el.innerHTML = `
+        <div class="card food-fasted">
+          <span class="food-fasted-icon">${ICON.check}</span>
+          <div class="grow">
+            <p class="food-empty-title">${isToday ? 'Fasting today' : 'Fasted this day'}</p>
+            <p class="small muted">Counts as a 0 kcal day. Logging food clears it.</p>
+          </div>
+          <button class="btn btn-ghost food-fast-undo" type="button" data-act="unfast" ${busy ? 'disabled' : ''}>
+            ${busy ? '<span class="spinner"></span>' : 'Undo'}
+          </button>
+        </div>`;
+      return;
+    }
     el.innerHTML = `
       <div class="card food-empty">
         <span class="food-empty-icon">${ICON.plate}</span>
         <p class="food-empty-title">${isToday ? 'Nothing logged yet today' : `Nothing logged on ${esc(fmtDate(state.date))}`}</p>
         <p class="small muted">Type what you ate, snap a photo or scan a barcode above.</p>
+        <button class="btn food-fast-btn" type="button" data-act="fast" aria-pressed="false" ${busy ? 'disabled' : ''}>
+          ${busy ? '<span class="spinner"></span>' : ICON.box}<span>${isToday ? 'Fasting today' : 'Fasted this day'}</span>
+        </button>
       </div>`;
     return;
   }
@@ -348,20 +422,28 @@ function renderEntries() {
     const list = entries.filter((x) => mealOf(x) === meal);
     if (!list.length) return '';
     const subtotal = list.reduce((sum, x) => sum + (Number(x.calories) || 0), 0);
+    // Several items from one photo share it: show the thumbnail on the first of them only.
+    const seen = new Set();
+    const rows = list.map((x) => {
+      const thumb = Boolean(x.photo) && !seen.has(x.photo);
+      if (x.photo) seen.add(x.photo);
+      return entryRow(x, thumb);
+    });
     return `
       <section class="card food-meal">
         <header class="food-meal-head">
           <h3>${MEAL_LABEL[meal]}</h3>
           <span class="num small muted"><strong class="food-meal-kcal">${kcal(subtotal)}</strong> kcal</span>
         </header>
-        <div class="list">${list.map(entryRow).join('')}</div>
+        <div class="list">${rows.join('')}</div>
       </section>`;
   }).join('');
 }
 
-function entryRow(x) {
+function entryRow(x, showThumb = false) {
   return `
     <button class="list-item food-entry" type="button" data-act="entry" data-id="${esc(x.id)}">
+      ${showThumb ? `<img class="food-entry-thumb" src="${esc(photoUrl(x.photo))}" loading="lazy" alt="">` : ''}
       <div class="grow">
         <div class="food-entry-name">${esc(x.name)}</div>
         <div class="food-entry-meta small">
@@ -384,21 +466,28 @@ function renderWeek() {
   const goal = Math.round(Number(goals().goal_calories) || 0);
   const values = days.map((d) => Math.max(0, Number(d.calories) || 0));
   const top = Math.max(goal * 1.2, ...values, 1); // headroom so the goal line never hugs the top
-  const logged = values.filter((v) => v > 0);
-  const avg = logged.length ? logged.reduce((a, b) => a + b, 0) / logged.length : 0;
-  const isToday = state.date === todayStr();
+  // Average per eating day: unlogged days (no entries, not fasted) and fasted days are left out,
+  // matching the "per eating day" average in the Trends sheet.
+  const eaten = days.filter((d) => entriesOf(d) > 0).map((d) => Math.max(0, Number(d.calories) || 0));
+  const avg = eaten.length ? eaten.reduce((a, b) => a + b, 0) / eaten.length : 0;
+  const today = todayStr();
+  const isToday = state.date === today;
 
   const cols = days.map((d, i) => {
     const v = values[i];
     const selected = d.date === state.date;
     const over = goal > 0 && v > goal;
+    const fasted = !entriesOf(d) && Boolean(d.fasted);
+    const unlogged = !entriesOf(d) && !d.fasted && d.date < today; // today may simply not be logged yet
     const h = v > 0 ? Math.max(4, (v / top) * 100) : 0;
     const dt = parseDate(d.date);
     const letter = dt.toLocaleDateString(undefined, { weekday: 'narrow' });
     const long = dt.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    const what = fasted ? 'fasted' : unlogged ? 'not logged' : `${kcal(v)} kcal`;
+    const cls = `${selected ? ' is-selected' : ''}${over ? ' is-over' : ''}${fasted ? ' is-fasted' : ''}${unlogged ? ' is-unlogged' : ''}`;
     return `
-      <button class="food-week-col${selected ? ' is-selected' : ''}${over ? ' is-over' : ''}" type="button"
-        data-act="day" data-date="${esc(d.date)}" aria-label="${esc(long)}: ${kcal(v)} kcal" ${selected ? 'aria-current="date"' : ''}>
+      <button class="food-week-col${cls}" type="button"
+        data-act="day" data-date="${esc(d.date)}" aria-label="${esc(long)}: ${what}" ${selected ? 'aria-current="date"' : ''}>
         <span class="food-week-val num">${selected && v > 0 ? kcal(v) : ''}</span>
         <span class="food-week-track"><i style="--h:${h.toFixed(1)}"></i></span>
         <span class="food-week-day">${esc(letter)}</span>
@@ -408,12 +497,271 @@ function renderWeek() {
   el.innerHTML = `
     <div class="food-week-head">
       <span class="subtitle">${isToday ? 'Last 7 days' : `7 days to ${esc(fmtDate(state.date))}`}</span>
-      <span class="small muted num">${avg > 0 ? `Avg ${kcal(avg)} kcal` : ''}</span>
+      <span class="food-week-side">
+        <span class="small muted num">${avg > 0 ? `Avg ${kcal(avg)} kcal` : ''}</span>
+        <button class="btn btn-ghost food-week-more" type="button" data-act="trends" aria-label="Open trends for longer periods">Trends${ICON.next}</button>
+      </span>
     </div>
     <div class="food-week-chart">
       ${goal > 0 ? `<div class="food-week-goal" style="--goal:${((goal / top) * 100).toFixed(1)}"><span>${kcal(goal)}</span></div>` : ''}
       ${cols}
     </div>`;
+}
+
+/* ---------- Fasted days ---------- */
+// Only offered on a day with no entries. The server refuses (409) if the day has food and clears the
+// mark itself when food is saved, so the next refresh() always shows the truth.
+
+async function setFasted(fasted) {
+  const u = ui;
+  if (!alive(u) || u.fastBusy || !u.day || u.day.entries.length) return;
+  const date = state.date;
+  u.fastBusy = true;
+  renderEntries();
+  let res;
+  try {
+    res = await attempt(() => api('PUT', `/api/food/day/${date}`, { fasted }));
+  } finally {
+    u.fastBusy = false;
+  }
+  if (!alive(u)) return;
+  if (res) {
+    const now = Boolean(res.fasted);
+    if (state.date === date && u.day) u.day.fasted = now;
+    const h = (u.history || []).find((d) => d.date === date);
+    if (h) h.fasted = now && !entriesOf(h);
+    toast(now ? 'Marked as a fasted day' : 'Fast mark removed');
+  }
+  renderSummary();
+  renderEntries();
+  renderWeek();
+}
+
+/* ---------- Trends sheet (7 / 30 / 90 / 120 days) ---------- */
+
+/** Stats for `days` (the chosen range). `all` is the full fetched window ending today, for the streak. */
+function trendStats(days, all, goal) {
+  const today = todayStr();
+  const counted = (d) => entriesOf(d) > 0 || Boolean(d.fasted);
+  // Days before the first-ever logged or fasted day are "before tracking started", not missed days.
+  const firstDate = all.find(counted)?.date || '9999-99-99';
+  const s = { on: 0, over: 0, under: 0, fasted: 0, unlogged: 0, eatDays: 0, cal: 0, protein: 0, streak: 0, streakCapped: false };
+  for (const d of days) {
+    const kind = dayKind(d, goal);
+    if (kind === 'none') { if (d.date >= firstDate && d.date < today) s.unlogged += 1; continue; } // today may just not be logged yet
+    if (kind === 'fasted') { s.fasted += 1; s.under += goal > 0 ? 1 : 0; continue; } // a 0 kcal day
+    s.eatDays += 1;
+    s.cal += Math.max(0, Number(d.calories) || 0);
+    s.protein += Math.max(0, Number(d.protein) || 0);
+    if (kind === 'on') s.on += 1;
+    else if (kind === 'over') s.over += 1;
+    else if (kind === 'under') s.under += 1;
+  }
+  s.avgCal = s.eatDays ? s.cal / s.eatDays : null;
+  s.avgProtein = s.eatDays ? s.protein / s.eatDays : null;
+  // Streak: consecutive logged-or-fasted days ending today, or yesterday if today isn't logged yet.
+  let i = all.length - 1;
+  if (i >= 0 && all[i].date === today && !counted(all[i])) i -= 1;
+  while (i >= 0 && counted(all[i])) { s.streak += 1; i -= 1; }
+  s.streakCapped = s.streak > 0 && i < 0;
+  return s;
+}
+
+function openTrendsSheet() {
+  if (!alive()) return;
+  const u = ui;
+  let all = null; // history days, oldest first, ending today
+  let closed = false;
+  let token = 0;
+
+  const sheet = openSheet(`
+    <div class="food-trend-head">
+      <h2 class="food-sheet-title grow">Trends</h2>
+      <div class="food-trend-ranges" role="group" aria-label="Time range">
+        ${TREND_RANGES.map((n) => `<button class="chip" type="button" data-range="${n}">${n}d</button>`).join('')}
+      </div>
+    </div>
+    <div class="food-trend-body" data-body></div>`,
+  { onClose: () => { closed = true; } });
+  const body = $('[data-body]', sheet);
+
+  const syncChips = () => {
+    for (const c of $$('[data-range]', sheet)) {
+      const on = Number(c.dataset.range) === state.trendDays;
+      c.classList.toggle('active', on);
+      c.setAttribute('aria-pressed', String(on));
+    }
+  };
+
+  const openDay = (date) => {
+    closeSheet();
+    if (!alive(u)) return;
+    selectDate(date);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  async function load() {
+    const t = ++token;
+    body.innerHTML = '<div class="food-trend-state"><span class="spinner"></span><span>Loading...</span></div>';
+    const res = await attempt(() => api('GET', `/api/food/history?end=${todayStr()}&days=${TREND_FETCH_DAYS}`));
+    if (closed || t !== token) return;
+    if (!res) {
+      body.innerHTML = `
+        <div class="food-trend-state">
+          <span>Couldn't load your history.</span>
+          <button class="btn" type="button" data-retry>Try again</button>
+        </div>`;
+      $('[data-retry]', body).onclick = load;
+      return;
+    }
+    all = (Array.isArray(res.days) ? res.days : []).filter((d) => DATE_RE.test(d?.date || ''));
+    draw();
+  }
+
+  function draw() {
+    if (closed || !all) return;
+    const n = state.trendDays;
+    const days = all.slice(-n);
+    if (!days.length) { body.innerHTML = '<p class="empty small">No history yet.</p>'; return; }
+    const g = goals();
+    const goal = Math.round(Number(g.goal_calories) || 0);
+    const pGoal = Math.round(Number(g.goal_protein) || 0);
+    const s = trendStats(days, all, goal);
+    const top = Math.max(goal * 1.25, ...days.map((d) => Number(d.calories) || 0), 1);
+    const dense = days.length > 45;
+
+    const cols = days.map((d) => {
+      const kind = dayKind(d, goal);
+      const cal = Math.max(0, Number(d.calories) || 0);
+      const h = entriesOf(d) > 0 ? Math.max(2, (cal / top) * 100) : 0;
+      return `<span class="food-trend-col is-${kind}${d.date === state.date ? ' is-current' : ''}"><i style="--h:${h.toFixed(1)}"></i></span>`;
+    }).join('');
+
+    const mid = days[Math.floor((days.length - 1) / 2)].date;
+    const last = days[days.length - 1].date;
+    const pct = (v, gl) => (gl > 0 && v !== null ? Math.round(((v - gl) / gl) * 100) : null);
+    const calPct = pct(s.avgCal, goal);
+    const calCls = calPct === null ? '' : Math.abs(calPct) <= ON_TARGET_BAND * 100 ? 'is-on' : calPct > 0 ? 'is-over' : '';
+    const protCls = s.avgProtein !== null && pGoal > 0 && s.avgProtein >= pGoal * (1 - ON_TARGET_BAND) ? 'is-on' : '';
+    const count = (v) => (goal > 0 ? String(v) : '–');
+    const signed = (p) => (p === null ? '' : ` · ${p > 0 ? '+' : ''}${p}%`);
+
+    body.innerHTML = `
+      <div class="food-trend-chart${dense ? ' is-dense' : ''}" data-chart role="img"
+        aria-label="${esc(`Calories per day for the last ${n} days`)}" style="--n:${days.length}">
+        <div class="food-trend-bars">${cols}</div>
+        ${goal > 0 ? `<div class="food-trend-goal" style="--goal:${((goal / top) * 100).toFixed(1)}"></div>` : ''}
+      </div>
+      <div class="food-trend-axis num">
+        <span>${esc(shortDate(days[0].date))}</span>
+        ${days.length >= 14 ? `<span>${esc(shortDate(mid))}</span>` : ''}
+        <span>${last === todayStr() ? 'Today' : esc(shortDate(last))}</span>
+      </div>
+      <button class="food-trend-readout" type="button" data-readout disabled>
+        <span class="grow" data-readout-text>Tap a bar to open that day, or drag to inspect</span>
+        <span class="food-trend-open" data-readout-open hidden>Open${ICON.next}</span>
+      </button>
+      <div class="food-trend-legend">
+        ${goal > 0 ? `
+          <span><i class="food-key is-on"></i>On target</span>
+          <span><i class="food-key is-over"></i>Over</span>
+          <span><i class="food-key is-under"></i>Under</span>` : '<span><i class="food-key is-on"></i>Eaten</span>'}
+        <span><i class="food-key is-fasted"></i>Fasted</span>
+        ${goal > 0 ? `<span><i class="food-key is-goal"></i>Goal ${kcal(goal)}</span>` : ''}
+      </div>
+      <div class="food-stats">
+        <div class="food-stat food-stat-wide">
+          <strong class="num ${calCls}">${s.avgCal === null ? '–' : kcal(s.avgCal)}<small>${goal > 0 ? ` / ${kcal(goal)}` : ''} kcal</small></strong>
+          <span>avg per eating day${esc(signed(calPct))}</span>
+        </div>
+        <div class="food-stat food-stat-wide">
+          <strong class="num ${protCls}">${s.avgProtein === null ? '–' : grams(Math.round(s.avgProtein))}<small>${pGoal > 0 ? ` / ${fmtNum(pGoal, 0)}` : ''} g</small></strong>
+          <span>protein per eating day</span>
+        </div>
+        <div class="food-stat"><strong class="num is-on">${count(s.on)}</strong><span>On target</span></div>
+        <div class="food-stat"><strong class="num is-over">${count(s.over)}</strong><span>Over</span></div>
+        <div class="food-stat"><strong class="num">${count(s.under)}</strong><span>Under</span></div>
+        <div class="food-stat"><strong class="num is-fasted">${s.fasted}</strong><span>Fasted</span></div>
+        <div class="food-stat"><strong class="num${s.unlogged ? ' muted' : ''}">${s.unlogged}</strong><span>Not logged</span></div>
+        <div class="food-stat"><strong class="num">${s.streak}${s.streakCapped ? '+' : ''}</strong><span>Streak</span></div>
+      </div>
+      <p class="food-trend-note">Day counts are out of the last ${n} days. ${goal > 0 ? `On target = within ±${ON_TARGET_BAND * 100}% of ${kcal(goal)} kcal; fasted days count as under. ` : ''}Averages leave out fasted and unlogged days. Streak = days in a row logged or fasted.</p>`;
+
+    wireTrendChart(days);
+  }
+
+  function wireTrendChart(days) {
+    const chart = $('[data-chart]', body);
+    const cols = $$('.food-trend-col', chart);
+    const readout = $('[data-readout]', body);
+    const readText = $('[data-readout-text]', body);
+    const readOpen = $('[data-readout-open]', body);
+    let active = -1;
+    let down = null; // { x } while a pointer is pressed
+    let dragged = false;
+
+    const idxAt = (x) => {
+      const r = chart.getBoundingClientRect();
+      return Math.min(days.length - 1, Math.max(0, Math.floor(((x - r.left) / r.width) * days.length)));
+    };
+    const setActive = (i) => {
+      if (i === active) return;
+      cols[active]?.classList.remove('is-active');
+      active = i;
+      if (i < 0) {
+        readout.disabled = true;
+        readText.textContent = 'Tap a bar to open that day, or drag to inspect';
+        readOpen.hidden = true;
+        return;
+      }
+      cols[i].classList.add('is-active');
+      const d = days[i];
+      const kind = dayKind(d, 0);
+      const what = kind === 'fasted' ? 'Fasted'
+        : kind === 'none' ? (d.date === todayStr() ? 'Nothing yet' : 'Not logged')
+          : `${kcal(d.calories)} kcal · P ${grams(Math.round(Number(d.protein) || 0))} g`;
+      readText.textContent = `${fmtDate(d.date)} · ${what}`;
+      readout.disabled = false;
+      readOpen.hidden = false;
+    };
+
+    chart.addEventListener('pointerdown', (e) => {
+      down = { x: e.clientX };
+      dragged = false;
+      setActive(idxAt(e.clientX));
+    });
+    chart.addEventListener('pointermove', (e) => {
+      if (down) {
+        if (Math.abs(e.clientX - down.x) > 8) dragged = true;
+        setActive(idxAt(e.clientX));
+      } else if (e.pointerType === 'mouse') {
+        setActive(idxAt(e.clientX));
+      }
+    });
+    chart.addEventListener('pointerup', (e) => {
+      if (!down) return;
+      const wasDrag = dragged;
+      down = null;
+      if (!wasDrag) openDay(days[idxAt(e.clientX)].date); // a tap opens the day under the finger
+    });
+    chart.addEventListener('pointercancel', () => { down = null; }); // the sheet scrolled instead
+    chart.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && !down) setActive(-1); });
+    readout.addEventListener('click', () => { if (active >= 0) openDay(days[active].date); });
+  }
+
+  sheet.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-range]');
+    if (!chip) return;
+    const n = Number(chip.dataset.range);
+    if (!TREND_RANGES.includes(n) || n === state.trendDays) return;
+    state.trendDays = n;
+    syncChips();
+    draw();
+  });
+
+  if (!TREND_RANGES.includes(state.trendDays)) state.trendDays = 30;
+  syncChips();
+  load();
 }
 
 /* ---------- Quick add: text and photo -> AI ---------- */
@@ -429,13 +777,116 @@ function syncQuick() {
   $('[data-busy]', r).hidden = !busy;
   const text = $('[data-text]', r);
   text.disabled = busy;
-  text.placeholder = state.draftImage ? 'Add a note (optional)' : 'What did you eat?';
+  const listening = Boolean(dictation.rec) && !dictation.stopping;
+  text.placeholder = listening ? 'Listening...' : state.draftImage ? 'Add a note (optional)' : 'What did you eat?';
   const send = $('[data-send]', r);
   send.disabled = busy;
   send.innerHTML = busy ? '<span class="spinner"></span>' : ICON.send;
   for (const b of $$('.food-tools .btn, [data-act="photo-remove"]', r)) b.disabled = busy;
   $('.food-quick', r).classList.toggle('is-busy', busy);
+
+  const mic = $('[data-mic]', r);
+  mic.hidden = !SpeechRec;
+  mic.disabled = busy;
+  mic.classList.toggle('is-listening', listening);
+  mic.setAttribute('aria-pressed', String(listening));
+  mic.setAttribute('aria-label', listening ? 'Stop dictation' : 'Dictate what you ate');
+  $('.food-ask', r).classList.toggle('is-listening', listening);
 }
+
+/* ---------- Dictation (Web Speech API) ---------- */
+// Words appear in the box as they are spoken, appended to anything already typed. It never
+// auto-submits: analysis costs money and misheard words are common, so Mel reviews and taps send.
+
+function toggleDictation() {
+  if (dictation.rec && !dictation.stopping) stopDictation();
+  else if (!dictation.rec) startDictation();
+}
+
+function startDictation() {
+  if (!SpeechRec || state.analysing || dictation.rec || !alive()) return;
+  const u = ui;
+  const input = $('[data-text]', u.root);
+  let rec;
+  try {
+    rec = new SpeechRec();
+  } catch (err) {
+    console.error(err);
+    toast("Voice input isn't available in this browser.", { error: true });
+    return;
+  }
+  rec.lang = navigator.language || 'en-US';
+  rec.interimResults = true;
+  // Single utterance: Chrome on Android duplicates words in continuous mode. It stops after a pause;
+  // a second tap stops it early.
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  const base = input.value.replace(/\s+$/, '');
+
+  rec.onresult = (e) => {
+    if (dictation.rec !== rec || !alive(u)) return;
+    let said = '';
+    for (let i = 0; i < e.results.length; i += 1) said += e.results[i][0]?.transcript || '';
+    said = said.replace(/\s+/g, ' ').trim();
+    const value = (base && said ? `${base} ${said}` : base || said).slice(0, 500);
+    input.value = value;
+    state.draftText = value;
+    input.scrollLeft = input.scrollWidth; // keep the newest words visible
+  };
+  rec.onerror = (e) => {
+    if (dictation.rec !== rec) return; // aborted on purpose
+    const code = e.error;
+    console.warn('Speech recognition error:', code, e.message);
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      toast('Voice input needs microphone permission. Allow the microphone for this app in Chrome, then try again.', { error: true });
+    } else if (code === 'audio-capture') {
+      toast("Couldn't use the microphone. Is another app using it?", { error: true });
+    } else if (code === 'network') {
+      toast('Voice input needs an internet connection on the phone.', { error: true });
+    } else if (code !== 'no-speech' && code !== 'aborted') {
+      toast('Voice input stopped. Try again or type it.', { error: true });
+    }
+  };
+  rec.onend = () => {
+    if (dictation.rec !== rec) return;
+    dictation.rec = null;
+    dictation.stopping = false;
+    syncQuick();
+  };
+
+  try {
+    rec.start();
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't start voice input. Try again.", { error: true });
+    return;
+  }
+  dictation.rec = rec;
+  dictation.stopping = false;
+  syncQuick();
+}
+
+/** Stop listening but keep the final words (they arrive just before `end`). */
+function stopDictation() {
+  const rec = dictation.rec;
+  if (!rec) return;
+  dictation.stopping = true;
+  syncQuick();
+  try { rec.stop(); } catch { abortDictation(); }
+}
+
+/** Stop at once and ignore anything still in flight (navigation, analysis, re-render). */
+function abortDictation() {
+  const rec = dictation.rec;
+  if (!rec) return;
+  dictation.rec = null;
+  dictation.stopping = false;
+  try { rec.abort(); } catch { /* already stopped */ }
+  syncQuick();
+}
+
+window.addEventListener('hashchange', abortDictation);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') abortDictation(); });
 
 async function onPhotoPicked(e) {
   const input = e.target;
@@ -495,6 +946,7 @@ async function downscaleImage(file) {
 
 async function analyse() {
   if (state.analysing || !alive()) return;
+  abortDictation(); // whatever was heard so far is already in the box
   const text = $('[data-text]', ui.root).value.trim();
   const image = state.draftImage;
   if (!text && !image) {
@@ -546,10 +998,35 @@ function busyButton(btn, label) {
   btn.innerHTML = `<span class="spinner"></span><span>${esc(label)}</span>`;
 }
 
-/** Save items for the selected day. Returns the response or undefined (error already toasted). */
-function saveItems(items, meal, source) {
-  return attempt(() => api('POST', '/api/food', { date: state.date, meal, source, items }));
+/**
+ * Save items for the selected day. `image` (the downscaled data URL that was analysed) is stored once
+ * by the server and linked to every entry from this call. Returns the response or undefined (error
+ * already toasted).
+ */
+function saveItems(items, meal, source, image) {
+  const body = { date: state.date, meal, source, items };
+  if (image) body.image = image;
+  return attempt(() => api('POST', '/api/food', body));
 }
+
+/** URL of a saved meal photo (escape it again when it goes into an attribute). */
+const photoUrl = (photo) => `/photos/${encodeURIComponent(photo)}`;
+
+/** Full-size photo over everything (including an open sheet); any tap closes it. */
+function openPhotoViewer(photo) {
+  closePhotoViewer();
+  const el = document.createElement('div');
+  el.className = 'food-photo-viewer';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'Meal photo, tap to close');
+  el.innerHTML = `<img src="${esc(photoUrl(photo))}" alt="Meal photo">`;
+  el.addEventListener('click', closePhotoViewer);
+  document.body.append(el);
+}
+function closePhotoViewer() {
+  for (const el of $$('.food-photo-viewer')) el.remove();
+}
+window.addEventListener('hashchange', closePhotoViewer);
 
 /** After a successful save: close this sheet (if still open), confirm, and reload the day. */
 function afterSave(sheet, message) {
@@ -620,7 +1097,8 @@ function openReviewSheet(rawItems, draft) {
     saving = true;
     busyButton(saveBtn, 'Saving...');
     const total = items.reduce((s, it) => s + it.calories, 0);
-    const res = await saveItems(items, readMeal(sheet), 'ai');
+    // The photo is kept only when these items came from an analysis that included it.
+    const res = await saveItems(items, readMeal(sheet), 'ai', draft.image || null);
     saving = false;
     if (!res) { draw(); return; }
     // Clear the quick-add draft only if Mel hasn't started typing something new meanwhile.
@@ -964,6 +1442,10 @@ function openEditSheet(entry) {
       <h2 class="food-sheet-title grow">Edit entry</h2>
       ${healthBadge(entry.health_score)}
     </div>
+    ${entry.photo ? `
+      <button class="food-edit-photo" type="button" data-photo-open aria-label="Show the photo full size">
+        <img src="${esc(photoUrl(entry.photo))}" alt="Meal photo">
+      </button>` : ''}
     ${foodFieldsHtml(entry)}
     <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(mealOf(entry))}</div>
     ${entry.health_note ? `
@@ -975,10 +1457,12 @@ function openEditSheet(entry) {
     <div class="row">
       <button class="btn btn-danger" type="button" data-del>Delete</button>
       <button class="btn btn-primary grow" type="button" data-save>Save</button>
-    </div>`);
+    </div>`, { onClose: closePhotoViewer });
   wireMealChips(sheet);
   const saveBtn = $('[data-save]', sheet);
   const delBtn = $('[data-del]', sheet);
+  const photoBtn = $('[data-photo-open]', sheet);
+  if (photoBtn) photoBtn.onclick = () => openPhotoViewer(entry.photo);
 
   saveBtn.onclick = async () => {
     if (busy) return;

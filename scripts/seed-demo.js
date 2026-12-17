@@ -1,5 +1,5 @@
 // Fills the app with about a month of made-up food and gym data so the screens can be previewed.
-// DEVELOPMENT ONLY: it deletes all existing food entries, workouts and AI usage first.
+// DEVELOPMENT ONLY: it deletes all existing food entries, workouts, routines, body weight and AI usage first.
 // Usage: node scripts/seed-demo.js --reset      (never run this on the laptop that holds real data)
 import '../server/env.js';
 
@@ -15,6 +15,17 @@ const DAYS = 30;
 let seedState = 42;
 const rand = () => ((seedState = (seedState * 1664525 + 1013904223) % 4294967296) / 4294967296);
 const pick = (list) => list[Math.floor(rand() * list.length)];
+// Separate generator for the gym extras (start times, body weight) so the food data stays exactly as before.
+let gymSeed = 7;
+const rand2 = () => ((gymSeed = (gymSeed * 1664525 + 1013904223) % 4294967296) / 4294967296);
+// Local wall-clock time on a past day -> the UTC "YYYY-MM-DD HH:MM:SS" form the server stores.
+const utcAt = (daysAgo, hours, minutes) => {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - daysAgo);
+  d.setHours(hours, minutes, 0, 0);
+  return d.toISOString().slice(0, 19).replace('T', ' ');
+};
 const dateStr = (daysAgo) => {
   const d = new Date();
   d.setDate(d.getDate() - daysAgo);
@@ -61,15 +72,18 @@ const FOODS = {
 
 // Workout rotation: [name, [[exercise, starting weight, reps, sets]]]
 const ROUTINES = [
-  ['Push day', [['Bench Press', 155, 8, 4], ['Overhead Press', 95, 8, 3], ['Incline Dumbbell Press', 50, 10, 3], ['Triceps Pushdown', 60, 12, 3], ['Lateral Raise', 20, 15, 3]]],
-  ['Pull day', [['Deadlift', 225, 5, 3], ['Pull-Up', null, 8, 4], ['Barbell Row', 135, 8, 4], ['Face Pull', 50, 15, 3], ['Barbell Curl', 65, 10, 3]]],
-  ['Leg day', [['Squat', 185, 6, 4], ['Romanian Deadlift', 155, 8, 3], ['Leg Press', 270, 10, 3], ['Leg Curl', 90, 12, 3], ['Calf Raise', 135, 15, 3]]],
+  ['Push day', [['Bench Press', 70, 8, 4], ['Overhead Press', 42.5, 8, 3], ['Incline Dumbbell Press', 22.5, 10, 3], ['Triceps Pushdown', 27.5, 12, 3], ['Lateral Raise', 8, 15, 3]]],
+  ['Pull day', [['Deadlift', 100, 5, 3], ['Pull-Up', null, 8, 4], ['Barbell Row', 60, 8, 4], ['Face Pull', 22.5, 15, 3], ['Barbell Curl', 30, 10, 3]]],
+  ['Leg day', [['Squat', 85, 6, 4], ['Romanian Deadlift', 70, 8, 3], ['Leg Press', 120, 10, 3], ['Leg Curl', 40, 12, 3], ['Calf Raise', 60, 15, 3]]],
 ];
 const WORKOUT_WEEKDAYS = new Set([1, 2, 4, 6]); // Mon, Tue, Thu, Sat
 const CARDIO_WEEKDAYS = new Set([3]); // Wed
+const FASTED_DAYS_AGO = new Set([4, 11, 18, 25]); // a weekly fast
+const UNLOGGED_DAYS_AGO = new Set([8, 21]); // days that were simply not logged
 
 db.exec('BEGIN');
-db.exec('DELETE FROM workout_sets; DELETE FROM workouts; DELETE FROM food_entries; DELETE FROM ai_usage;');
+db.exec('DELETE FROM workout_sets; DELETE FROM workouts; DELETE FROM food_entries; DELETE FROM fasted_days; DELETE FROM ai_usage;');
+db.exec('DELETE FROM routine_exercises; DELETE FROM routines; DELETE FROM body_weight;');
 
 const exerciseId = (name) => db.prepare('SELECT id FROM exercises WHERE name = ?').get(name).id;
 const addFood = db.prepare(
@@ -78,7 +92,25 @@ const addFood = db.prepare(
 );
 const addUsage = db.prepare('INSERT INTO ai_usage (created_at, input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?, ?)');
 const addWorkout = db.prepare('INSERT INTO workouts (date, name, notes, started_at, finished_at) VALUES (?, ?, ?, ?, ?)');
-const addSet = db.prepare('INSERT INTO workout_sets (workout_id, exercise_id, weight, reps, minutes, distance, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+const addSet = db.prepare('INSERT INTO workout_sets (workout_id, exercise_id, weight, reps, minutes, distance, created_at, warmup) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+const addWorkoutExercise = db.prepare('INSERT INTO workout_exercises (workout_id, exercise_id, position) VALUES (?, ?, ?)');
+const setRoutine = db.prepare('UPDATE workouts SET routine_id = ? WHERE id = ?');
+
+// The three rotation workouts are saved routines; the first lift of each gets two warm-up sets.
+const WARMUPS = [[0.5, 8], [0.7, 4]]; // [fraction of the working weight, reps]
+const routineIds = ROUTINES.map(([name, plan], i) => {
+  const id = Number(db.prepare('INSERT INTO routines (name, position) VALUES (?, ?)').run(name, i + 1).lastInsertRowid);
+  plan.forEach(([exercise, weight, reps, sets], j) => {
+    const planned = [];
+    if (j === 0) for (const [f, r] of WARMUPS) planned.push({ weight: Math.round((weight * f) / 2.5) * 2.5, reps: r, minutes: null, distance: null, warmup: true });
+    for (let k = 0; k < sets; k++) planned.push({ weight, reps, minutes: null, distance: null, warmup: false });
+    db.prepare('INSERT INTO routine_exercises (routine_id, exercise_id, position, sets) VALUES (?, ?, ?, ?)')
+      .run(id, db.prepare('SELECT id FROM exercises WHERE name = ?').get(exercise).id, j + 1, JSON.stringify(planned));
+  });
+  return id;
+});
+db.prepare("UPDATE exercises SET note = 'Bench notch 3, safeties on 5' WHERE name = 'Bench Press'").run();
+db.prepare("UPDATE exercises SET note = 'Seat 4, back pad 2' WHERE name = 'Leg Press'").run();
 
 let routineIndex = 0;
 let foodCount = 0;
@@ -91,7 +123,9 @@ for (let daysAgo = DAYS - 1; daysAgo >= 0; daysAgo--) {
 
   // Food: three meals most days, usually a snack or two. Today only has breakfast and lunch so far.
   const meals = [['breakfast', '08:10'], ['lunch', '12:40'], ['dinner', '19:15'], ['snack', '15:30']];
-  for (const [meal, time] of meals) {
+  if (FASTED_DAYS_AGO.has(daysAgo)) db.prepare('INSERT INTO fasted_days (date) VALUES (?)').run(date);
+  const skipFood = FASTED_DAYS_AGO.has(daysAgo) || UNLOGGED_DAYS_AGO.has(daysAgo);
+  for (const [meal, time] of skipFood ? [] : meals) {
     if (daysAgo === 0 && (meal === 'dinner' || meal === 'snack')) continue;
     if (meal === 'snack' && rand() < 0.25) continue;
     const count = meal === 'snack' && rand() < 0.3 ? 2 : meal === 'breakfast' && rand() < 0.4 ? 2 : 1;
@@ -111,24 +145,52 @@ for (let daysAgo = DAYS - 1; daysAgo >= 0; daysAgo--) {
 
   // Gym
   if (daysAgo > 0 && WORKOUT_WEEKDAYS.has(weekday)) {
-    const [name, plan] = ROUTINES[routineIndex++ % ROUTINES.length];
-    const workoutId = addWorkout.run(date, name, '', `${date} 17:30:00`, `${date} 18:35:00`).lastInsertRowid;
-    for (const [exercise, startWeight, reps, sets] of plan) {
+    const index = routineIndex++ % ROUTINES.length;
+    const [name, plan] = ROUTINES[index];
+    // Evenings around 17:30 on weekdays, late morning on Saturdays; sets about three minutes apart.
+    const startH = weekday === 6 ? 10 : 17;
+    let minute = (weekday === 6 ? 0 : 20) + Math.floor(rand2() * 25);
+    const startedAt = utcAt(daysAgo, startH, minute);
+    const workoutId = addWorkout.run(date, name, '', startedAt, startedAt).lastInsertRowid;
+    setRoutine.run(routineIds[index], workoutId);
+    plan.forEach(([exercise, startWeight, reps, sets], j) => {
       const id = exerciseId(exercise);
-      const weight = startWeight === null ? null : startWeight + Math.floor(progress) * 5;
+      addWorkoutExercise.run(workoutId, id, j + 1);
+      const weight = startWeight === null ? null : startWeight + Math.floor(progress) * 2.5;
+      if (j === 0 && weight) {
+        for (const [f, r] of WARMUPS) {
+          minute += 2;
+          addSet.run(workoutId, id, Math.round((weight * f) / 2.5) * 2.5, r, null, null, utcAt(daysAgo, startH, minute), 1);
+        }
+      }
       for (let s = 0; s < sets; s++) {
         const fatigue = s === sets - 1 && rand() < 0.5 ? 1 + Math.floor(rand() * 2) : 0;
-        addSet.run(workoutId, id, weight, reps - fatigue, null, null, `${date} 17:${String(32 + s * 3).padStart(2, '0')}:00`);
+        minute += 2 + Math.floor(rand2() * 3);
+        addSet.run(workoutId, id, weight, reps - fatigue, null, null, utcAt(daysAgo, startH, minute), 0);
       }
-    }
+    });
+    db.prepare('UPDATE workouts SET finished_at = ? WHERE id = ?').run(utcAt(daysAgo, startH, minute + 4), workoutId);
     workoutCount++;
   } else if (daysAgo > 0 && CARDIO_WEEKDAYS.has(weekday)) {
-    const workoutId = addWorkout.run(date, 'Easy run', 'Felt good.', `${date} 07:00:00`, `${date} 07:35:00`).lastInsertRowid;
     const km = 4 + Math.round(rand() * 20) / 10;
-    addSet.run(workoutId, exerciseId('Running'), null, null, Math.round(km * 6.1), km, `${date} 07:35:00`);
+    const runMinutes = Math.round(km * 6.1);
+    const startedAt = utcAt(daysAgo, 7, 5);
+    const workoutId = addWorkout.run(date, 'Easy run', 'Felt good.', startedAt, utcAt(daysAgo, 7, 8 + runMinutes)).lastInsertRowid;
+    addWorkoutExercise.run(workoutId, exerciseId('Running'), 1);
+    addSet.run(workoutId, exerciseId('Running'), null, null, runMinutes, km, utcAt(daysAgo, 7, 6 + runMinutes), 0);
     workoutCount++;
   }
 }
 
+// Body weight: most mornings, drifting from about 81.2 kg down to about 79.6 kg with daily noise.
+const addWeight = db.prepare('INSERT INTO body_weight (date, kg) VALUES (?, ?)');
+let weightCount = 0;
+for (let daysAgo = DAYS - 1; daysAgo >= 0; daysAgo--) {
+  if (daysAgo > 0 && rand2() < 0.15) continue;
+  const trend = 81.2 - ((DAYS - 1 - daysAgo) / (DAYS - 1)) * 1.6;
+  addWeight.run(dateStr(daysAgo), Math.round((trend + (rand2() - 0.5) * 0.8) * 10) / 10);
+  weightCount++;
+}
+
 db.exec('COMMIT');
-console.log(`Seeded ${foodCount} food entries and ${workoutCount} workouts across ${DAYS} days.`);
+console.log(`Seeded ${foodCount} food entries, ${workoutCount} workouts, ${ROUTINES.length} routines and ${weightCount} body weights across ${DAYS} days.`);
