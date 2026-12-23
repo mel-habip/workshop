@@ -1,7 +1,7 @@
 # Mel's Workshop
 
-A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicated Windows laptop at
-home, is reached from an Android phone over Tailscale, and is installed on the phone as a PWA.
+A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicated laptop at home
+(Fedora Linux, terminal only, since Dec 2026; the Windows installer is kept), is reached from an Android phone over Tailscale, and is installed on the phone as a PWA.
 
 ## What it does
 
@@ -17,7 +17,7 @@ home, is reached from an Android phone over Tailscale, and is installed on the p
   to Pip, Pip's weekly recap, gym "Say sets", Coach review, routine builder), always through `askModel` in
   `server/ai.js`, on Haiku at low effort. Never
   add AI calls to page loads or background jobs. Re-logging a past food must not call the AI.
-- **No technical chores for Mel.** One installer script (`install.bat`) does everything on the laptop.
+- **No technical chores for Mel.** One installer script (`install.sh` on Fedora, `install.bat` on Windows) does everything on the laptop.
   Anything new that needs setup goes into that script, not into a list of commands.
 - **Weak laptop.** No build step, no Docker, no heavy frameworks, no native modules that need compiling.
 - **Single user, no login.** Access control is the network: the server listens on 127.0.0.1 and
@@ -68,7 +68,8 @@ public/js/gym/       Gym screens: home.js, workout.js, exercises.js (library + o
 public/js/dictate.js Shared Web Speech dictation helper (wireMic, startDictation). food.js still has its own copy.
 public/manifest.webmanifest, sw.js, icons/   PWA install support
 scripts/             Installer helpers and the icon generator
-install.bat          The one thing Mel runs on the laptop
+install.sh, update.sh   Fedora installer / updater (shared functions in scripts/fedora-common.sh)
+install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 ```
 
 ## Status and known gaps (update this as things change)
@@ -112,6 +113,12 @@ install.bat          The one thing Mel runs on the laptop
   routine builder on the routines screen (drafts open in the routine editor; nothing saved until Save). Rules unit-tested
   (42 checks, scratch script). 21 real Haiku calls on a scratch server, $0.014 total: parse ~$0.0004, coach ~$0.0006,
   routine draft $0.001-0.002 per call. Tested in the in-app browser at 360 px by typing; dictation itself not tried on the phone.
+- 2026-12-22: Fedora installer and updater. App lives in `/opt/mels-workshop` (not a home folder: SELinux and permissions),
+  runs as the systemd service and system user `mels-workshop`, which can write only to `data/`; logs go to the journal.
+  Node comes from Fedora's `nodejs24` package, else from nodejs.org into `/opt/mels-workshop-node`. Sleep targets are masked and
+  a logind drop-in ignores the lid. Tested in a Fedora 45 container with real systemd and logind, and the real Tailscale client
+  signing in through a local Headscale server. **Not tested:** the real dnf packages, `tailscale serve` with a real HTTPS
+  certificate, SELinux enforcing, a real lid.
 - Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
   plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
@@ -380,4 +387,4 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
 ## Running it
 
 - Dev on any machine: `npm install`, copy `.env.example` to `.env`, `npm run dev`, open http://localhost:8787
-- On the laptop: run `install.bat` once (see README.md).
+- On the laptop: run `sudo bash install.sh` once (Fedora; see LAUNCH.md) or `install.bat` (Windows; see README.md).

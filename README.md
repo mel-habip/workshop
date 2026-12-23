@@ -12,12 +12,25 @@ Setting it up for the first time? Follow **LAUNCH.md**, a step-by-step checklist
 
 ## What you need
 
-- The always-on Windows laptop (plugged in).
+- An always-on laptop (plugged in) running Fedora Linux (a terminal is enough) or Windows.
 - An Anthropic API key (for the AI features: food analysis, Pip, gym helpers; optional, manual logging works without it).
 - A free Tailscale account (the installer sets up Tailscale for you).
 - An Android phone.
 
-## Setup
+## Setup on Fedora Linux
+
+```
+sudo dnf install -y git
+sudo git clone https://github.com/mel-habip/workshop.git /opt/mels-workshop
+cd /opt/mels-workshop
+sudo bash install.sh
+```
+
+It asks for the API key, shows a link and QR code for the Tailscale sign-in (open it on any device), and prints your app address at the end. Running it again is always safe. **LAUNCH.md** has the detailed steps.
+
+What it changes on the laptop: installs Node.js and Tailscale, adds the `mels-workshop` service and an account of the same name, and turns off sleep and the lid switch (`/etc/systemd/logind.conf.d/99-mels-workshop.conf`, plus masked sleep targets; `sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target` and deleting that file undoes it).
+
+## Setup on Windows
 
 1. On the laptop, get the code: open the project's GitHub page, click the green **Code** button, then **Download ZIP**. Right-click the ZIP, **Extract All**, and put the folder somewhere permanent (for example `C:\mels-workshop`). If you use git, `git clone` works too.
 2. Create an API key at console.anthropic.com -> API keys, and keep it handy (optional).
@@ -27,13 +40,25 @@ Setting it up for the first time? Follow **LAUNCH.md**, a step-by-step checklist
 
 ## Updating
 
-Double-click **update.bat**. (With a ZIP download, download a new ZIP and copy its files over the folder, keeping `data` and `.env`.)
+Fedora: `cd /opt/mels-workshop && sudo bash update.sh`.
+
+Windows: double-click **update.bat**. (With a ZIP download, download a new ZIP and copy its files over the folder, keeping `data` and `.env`.)
 
 ## Backing up
 
 The app backs itself up: once a day it saves a copy of the database in `data\backups` (the newest 14 are kept). Settings -> Backups & export shows the last backup and has a "Back up now" button, plus downloads for CSVs and the database file. These backups cover the database only, not meal photos. For a full copy, also copy the `data\photos` folder, or the whole `data` folder.
 
-**How to restore:** stop the app, copy a file from `data\backups` over `data\workshop.db` (delete `workshop.db-wal` and `workshop.db-shm` next to it if present), then start it again by double-clicking update.bat.
+**How to restore on Fedora** (put in the date you want):
+
+```
+cd /opt/mels-workshop
+sudo systemctl stop mels-workshop
+sudo rm -f data/workshop.db-wal data/workshop.db-shm
+sudo cp data/backups/workshop-YYYY-MM-DD.db data/workshop.db
+sudo bash install.sh
+```
+
+**How to restore on Windows:** stop the app, copy a file from `data\backups` over `data\workshop.db` (delete `workshop.db-wal` and `workshop.db-shm` next to it if present), then start it again by double-clicking update.bat.
 
 ## AI spending limit
 
@@ -46,5 +71,5 @@ The AI features use Claude Haiku: a fraction of a cent per logged meal or chat m
 ## Troubleshooting
 
 - **Phone cannot open the app**: check Tailscale is on and connected on both the phone and the laptop, and that the laptop is awake and plugged in.
-- **Still not working**: look at `data\server.log` in the app folder for error messages.
-- **Anything odd**: double-click install.bat again; it repairs the setup without losing data.
+- **Still not working**: look at the error messages: `sudo journalctl -u mels-workshop -n 50` on Fedora, `data\server.log` in the app folder on Windows.
+- **Anything odd**: run the installer again (`sudo bash install.sh`, or double-click install.bat); it repairs the setup without losing data.
