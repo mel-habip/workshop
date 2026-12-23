@@ -6,6 +6,7 @@
 // No AI anywhere. index.js calls registerFunRoutes(route, helpers). Client: public/js/fun/.
 import { db, getSettings } from './db.js';
 import { computePrs } from './gym.js';
+import { notifyBadges } from './notify.js';
 
 let bad, reqDate, obj;
 
@@ -591,14 +592,15 @@ function check({ body }) {
     return { retro: fresh.length, badges: [], moments: [], level: lvl, quick, ...quickState() };
   }
 
-  const fresh = award(ctx);
+  const badges = freshOut(award(ctx));
+  notifyBadges(badges);
   const ms = moments(ctx, after, b);
   const lvl = levelOf(xpOf(ctx));
   const prev = getState('level', lvl.level);
   // The thing that just happened goes first; the level-up follows it.
   if (lvl.level > prev) ms.splice(Math.min(1, ms.length), 0, { kind: 'level', level: 3, data: { level: lvl.level, title: lvl.title } });
   if (lvl.level !== prev) setState('level', lvl.level);
-  return { retro: 0, badges: freshOut(fresh), moments: ms, level: lvl, quick, ...quickState() };
+  return { retro: 0, badges, moments: ms, level: lvl, quick, ...quickState() };
 }
 
 function trophies({ query }) {

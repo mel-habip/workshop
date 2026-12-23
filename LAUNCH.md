@@ -116,6 +116,7 @@ Pip
 - [ ] Tell it something to remember, then check it under "What I know about you".
 
 Settings
+- [ ] Notifications: tap **Turn on**, allow them, then **Send a test**.
 - [ ] Set your real calorie and macro goals and weekly gym goal.
 - [ ] Backups & export: tap "Back up now"; try one CSV download.
 

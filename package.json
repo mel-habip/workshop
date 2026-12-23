@@ -1,6 +1,6 @@
 {
   "name": "mels-workshop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Self-hosted personal food and gym tracker",
   "type": "module",

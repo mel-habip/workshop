@@ -51,6 +51,9 @@ server/assistant.js  Pip, the chat assistant: persona (top of file), data digest
 public/js/assistant.js, public/css/assistant.css   The Pip tab (#chat)
 public/css/settings.css  Settings screen styles (collapsible sections, stats, month bars)
 server/exercises.js  Seed exercise library
+server/notify.js     Phone notifications: reminder rules (top of file), scheduler, preferences, subscriptions, badge pushes
+server/push.js       Web Push without a library: encryption (RFC 8291) and the VAPID header
+public/js/notify.js  Notification permission, subscription, the Notifications section in Settings
 server/fun.js        Gamification: badges, levels/XP, weekly rhythm, celebration "moments"; registerFunRoutes(route, helpers)
 public/js/fun/       Gamification client (see "Fun / gamification"); public/css/fun.css its styles
 public/index.html    App shell: #view container + bottom tab bar
@@ -123,14 +126,33 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   Food has separate Camera and Gallery buttons (two file inputs, with and without `capture`); Settings has a Laptop section (storage,
   memory, CPU). Tested in headless Chromium at 360 px, including a simulated 1.5 GB disk; the Android picker itself not checked.
   Bump the version in `package.json` with each release, so Settings -> About shows whether an update arrived.
+- 2026-12-23: v0.3.0. Home-screen name is "Mel's Workshop" (manifest `short_name`). Phone notifications (see "Notifications").
+  Tested with `scripts/test-notify.mjs` and end to end in Chromium with a stand-in push service. **Not tested:** delivery through
+  Google's real push service, and how it looks on the phone.
 - Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
   plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
 
+## Notifications
+
+Mel asked for them (2026-12-23) to keep the weekly streak going and get every meal and workout recorded. Mel fasts often, does
+not train every day and keeps the phone on mute, so: at most one meal and one gym reminder a day, nothing on fasted days, gym only after 3+ days with
+the weekly goal open, and an unused app goes quiet (3, 7, 14, 28... days). No AI calls, no shaming, no daily streaks. The exact
+rules are at the top of `server/notify.js`; `due()` is pure and covered by `node scripts/test-notify.mjs`.
+
+- Web Push through the browser's push service (needs internet on the laptop and the phone, not Tailscale; opening the app does need
+  Tailscale). The content is encrypted; Google sees only that a message was sent.
+- Tables: `push_subscriptions`, `notify_state` (`vapid` = server key pair, `prefs`, `tz`, `last_open` ms, `enabled` date, `sent`).
+  Changing the `vapid` key invalidates every subscription.
+- `GET /api/notify` -> `{ public_key, prefs: { badges, meals, gym, away, meals_time, gym_time }, devices }`; `PUT /api/notify/prefs` any subset
+  (times `HH:MM`, 22:00 at the latest); `POST /api/notify/subscribe` `{ subscription, tz }`; `POST /api/notify/unsubscribe` `{ endpoint }`;
+  `POST /api/notify/seen` `{ tz }` (every time the app comes to the front); `POST /api/notify/test`.
+- `sw.js` shows them. The "I'm fasting" button marks the day without opening the app.
+
 ## Dates and units
 
 - Dates are local calendar days as `YYYY-MM-DD` strings, always computed **on the phone** and sent to
-  the server. The server never derives "today".
+  the server. The server never derives "today", except for reminders (`server/notify.js`), which use the phone's stored time zone.
 - Units are fixed: kilograms and kilometres (Mel's decision, 2026-12-17). There is no unit setting in the UI.
   `GET /api/settings` still returns `weight_unit: "kg"` and `distance_unit: "km"` as constants so screens have one
   place to read the labels from; `PUT` ignores them.

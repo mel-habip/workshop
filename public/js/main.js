@@ -50,6 +50,11 @@ try {
   if (localStorage.getItem('gym.rest')) import('./gym/rest.js');
 } catch { /* storage unavailable */ }
 
+// Tells the server the app is in use (reminders) and keeps the push subscription fresh.
+const checkIn = () => import('./notify.js').then((m) => m.checkIn()).catch(() => {});
+setTimeout(checkIn, 1500);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkIn(); });
+
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }

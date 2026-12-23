@@ -6,6 +6,7 @@ A private app that runs on your own laptop and that you use from your phone.
 - **Gym tracker**: log every workout as sets of weight x reps (or minutes/distance for cardio).
 - **Pip**: a chat assistant that knows your food and workouts, answers questions about them and logs things for you.
 - **Trophies**: badges, levels and small celebrations.
+- **Notifications**: unlocked badges and gentle reminders to log meals and workouts (Settings -> Notifications).
 - **Habit tracker**: planned, not built yet.
 
 Setting it up for the first time? Follow **LAUNCH.md**, a step-by-step checklist.

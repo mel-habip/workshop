@@ -1,6 +1,6 @@
 {
   "name": "Mel's Workshop",
-  "short_name": "Workshop",
+  "short_name": "Mel's Workshop",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

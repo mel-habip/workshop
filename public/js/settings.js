@@ -1,5 +1,6 @@
 // Settings screen: daily goals and AI food-logging status. Units are fixed (kg, km) by design.
 import { api, esc, $, $$, toast, attempt, getSettings, updateSettings, fmtNum, openSheet, closeSheet, todayStr } from './core.js';
+import { renderNotify } from './notify.js';
 
 const GOALS = [
   { key: 'goal_calories', label: 'Calories (kcal)' },
@@ -23,9 +24,11 @@ export async function render(view) {
       <div id="gym-fields" class="stack"></div>
     </section>
 
+    <div id="notify"></div>
+
     <div id="admin" class="stack"><p class="muted small">Loading...</p></div>`;
 
-  await Promise.all([fillGoals(view), fillGym(view), fillAdmin($('#admin', view))]);
+  await Promise.all([fillGoals(view), fillGym(view), renderNotify($('#notify', view)), fillAdmin($('#admin', view))]);
 }
 
 /* ---------- Gym: weekly goal and default rest (saved on tap) ---------- */

@@ -36,3 +36,61 @@ async function networkFirst(request) {
       ?? Response.error();
   }
 }
+
+/* ---------- Notifications (server/notify.js sends, this shows) ---------- */
+
+const ICON = '/icons/icon-192.png';
+
+self.addEventListener('push', (event) => {
+  let n = {};
+  try { n = event.data.json(); } catch { /* shown with the fallback text: Chrome requires something visible */ }
+  event.waitUntil(self.registration.showNotification(n.title || "Mel's Workshop", {
+    body: n.body || '',
+    tag: n.tag || 'workshop',
+    renotify: true, // a new one with the same tag replaces the old one but still alerts
+    icon: ICON,
+    data: { url: n.url || '/', date: n.date },
+    actions: n.fast ? [{ action: 'fast', title: "I'm fasting" }] : [],
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const { url, date } = event.notification.data || {};
+  event.waitUntil(event.action === 'fast' ? markFasted(date) : openApp(url || '/'));
+});
+
+async function openApp(url) {
+  const [client] = await self.clients.matchAll({ type: 'window' });
+  if (!client) return self.clients.openWindow(url);
+  try {
+    await client.navigate(url);
+    return await client.focus();
+  } catch {
+    return self.clients.openWindow(url);
+  }
+}
+
+const send = (method, path, body) => fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+// The fasting button works without opening the app. If the laptop can't be reached (Tailscale off) or the
+// day has food after all, open the Food screen instead of pretending it worked.
+async function markFasted(date) {
+  try {
+    const res = await send('PUT', `/api/food/day/${date}`, { fasted: true });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await send('POST', '/api/notify/seen', {});
+    await self.registration.showNotification('🌙 Marked as a fasted day', { tag: 'meals', icon: ICON, silent: true, data: { url: '/#food' } });
+  } catch {
+    await openApp('/#food');
+  }
+}
+
+// Chrome replaced the subscription: tell the server the new address.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil((async () => {
+    const { public_key: key } = await (await fetch('/api/notify')).json();
+    const sub = event.newSubscription || await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    await send('POST', '/api/notify/subscribe', { subscription: sub.toJSON() });
+  })());
+});
