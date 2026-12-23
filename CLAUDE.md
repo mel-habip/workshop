@@ -69,8 +69,10 @@ public/js/gym/       Gym screens: home.js, workout.js, exercises.js (library + o
                      voice.js ("Say sets" + past-workout logging with the review sheet), coach.js (Coach sheet).
                      gym.js only re-exports their render functions for main.js.
 public/js/dictate.js Shared Web Speech dictation helper (wireMic, startDictation). food.js still has its own copy.
-public/manifest.webmanifest, sw.js, icons/   PWA install support
-scripts/             Installer helpers and the icon generator
+public/manifest.webmanifest, sw.js, icons/   PWA install support. Logo: "Curls" (Mel's pick, 2026-12-23), source `icons/curls.svg`; the PNGs are
+                     browser renders of it (192 and 512 with 22% rounded corners, maskable full-bleed). Chrome only notices a
+                     changed icon when its file name changes, so a new logo needs new file names.
+scripts/             Installer helpers, demo data and checks
 install.sh, update.sh   Fedora installer / updater (shared functions in scripts/fedora-common.sh)
 install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 ```

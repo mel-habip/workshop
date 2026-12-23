@@ -39,7 +39,7 @@ async function networkFirst(request) {
 
 /* ---------- Notifications (server/notify.js sends, this shows) ---------- */
 
-const ICON = '/icons/icon-192.png';
+const ICON = '/icons/curls-192.png';
 
 self.addEventListener('push', (event) => {
   let n = {};
