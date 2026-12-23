@@ -14,6 +14,9 @@
 .sec-hint { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: auto; text-transform: none; letter-spacing: 0; }
 .sec-body { padding: 0 var(--s3) var(--s3); display: flex; flex-direction: column; gap: var(--s3); }
 
+.sec-stack { display: flex; flex-direction: column; gap: var(--s3); }
+.meter { display: flex; flex-direction: column; gap: var(--s1); font-size: 14px; }
+
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); }
 .stat { background: var(--surface-2); border-radius: 10px; padding: var(--s2) var(--s2); min-width: 0; }
 .stat b { display: block; font-size: 17px; line-height: 1.15; font-variant-numeric: tabular-nums; }

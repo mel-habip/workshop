@@ -94,8 +94,8 @@
 }
 .food-busy .spinner { flex: none; }
 
-.food-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
-.food-tools .btn { padding: 0 var(--s2); font-size: 14px; gap: 6px; min-height: 40px; }
+.food-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s2); }
+.food-tools .btn { flex-direction: column; padding: 0 2px; font-size: 13px; line-height: 1.1; gap: 3px; min-height: 48px; }
 .food-tools .btn svg { width: 20px; height: 20px; flex: none; }
 
 .food-recent { display: flex; flex-direction: column; gap: var(--s2); }

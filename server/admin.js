@@ -1,7 +1,8 @@
 // Settings-tab backend: AI spend analytics, data overview, backups, CSV/db export, clean-up, about.
 // index.js calls registerAdminRoutes(route, helpers) and startBackups().
 import { readFileSync } from 'node:fs';
-import { readdir, stat, mkdir, rename, unlink, readFile } from 'node:fs/promises';
+import { readdir, stat, statfs, mkdir, rename, unlink, readFile } from 'node:fs/promises';
+import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,7 @@ const CLEAN_RE = /^workshop-\d{4}-\d{2}-\d{2}-\d{6}-preclean\.db$/;
 const KEEP_DAILY = 14;
 const KEEP_PRECLEAN = 5;
 const CHECK_EVERY_MS = 30 * 60 * 1000;
+const LOW_DISK_BYTES = 2 * 1024 ** 3; // warn in Settings below this much free space
 
 const pkg = JSON.parse(readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'));
 const startedAt = new Date();
@@ -193,6 +195,38 @@ async function overview() {
   };
 }
 
+// ---------- laptop resources ----------
+
+function cpuTimes() {
+  let idle = 0;
+  let total = 0;
+  for (const { times } of os.cpus()) {
+    idle += times.idle;
+    total += times.user + times.nice + times.sys + times.idle + times.irq;
+  }
+  return { idle, total };
+}
+
+// CPU use is measured over half a second, which is why this is not part of the overview.
+async function system() {
+  const before = cpuTimes();
+  const [disk] = await Promise.all([
+    statfs(dataDir).catch((err) => { console.error('Could not read disk space:', err); return null; }),
+    new Promise((resolve) => { setTimeout(resolve, 500); }),
+  ]);
+  const after = cpuTimes();
+  const ticks = after.total - before.total;
+  // bavail, not bfree: what the app itself may still use.
+  const free = disk && disk.bavail * disk.bsize;
+  const used = disk && (disk.blocks - disk.bfree) * disk.bsize;
+  return {
+    disk: disk && { free_bytes: free, used_bytes: used, total_bytes: used + free, low_bytes: LOW_DISK_BYTES, low: free < LOW_DISK_BYTES },
+    // On Linux freemem() is "available" memory: what programs can get, file cache included.
+    memory: { free_bytes: os.freemem(), total_bytes: os.totalmem() },
+    cpu: { percent: ticks > 0 ? Math.round((1 - (after.idle - before.idle) / ticks) * 100) : 0, cores: os.cpus().length },
+  };
+}
+
 // ---------- CSV export ----------
 
 function csvCell(v) {
@@ -304,6 +338,7 @@ function flagsOf(o, h) {
 
 export function registerAdminRoutes(route, h) {
   route('GET', '/api/admin/overview', overview);
+  route('GET', '/api/admin/system', system);
 
   route('PUT', '/api/admin/backup', async () => {
     try {

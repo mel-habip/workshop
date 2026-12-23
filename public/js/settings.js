@@ -229,6 +229,7 @@ async function fillAdmin(root) {
   ]);
 
   root.innerHTML = [
+    section('sec-system', 'Laptop', '', '<div class="sec-stack" data-system><p class="muted small">Loading...</p></div>', isOpen('sec-system')),
     section('sec-ai', 'AI usage', `${usd(u.month.cost_usd)} of ${usd(u.month.budget_usd)} this month`, ai, isOpen('sec-ai')),
     section('sec-data', 'Data', `${fmtNum(d.food_entries, 0)} meals, ${fmtNum(d.workouts, 0)} workouts`, data, isOpen('sec-data')),
     section('sec-backup', 'Backups & export', `last ${when(b.last_at)}`, backups, isOpen('sec-backup')),
@@ -237,6 +238,7 @@ async function fillAdmin(root) {
   ].join('');
 
   const refresh = () => fillAdmin(root);
+  watchSystem(root, d.photo_files ? d.photos_bytes / d.photo_files : 0);
 
   $('#save-budget', root).onclick = () => attempt(async () => {
     const v = Number($('#budget', root).value);
@@ -253,6 +255,62 @@ async function fillAdmin(root) {
   });
 
   wireCleanup(root, refresh);
+}
+
+/* ---------- Laptop: storage, memory, CPU ---------- */
+
+const SYSTEM_EVERY_MS = 5000;
+
+/** Fill the Laptop section now, then keep it live while it is open and on screen. */
+function watchSystem(root, avgPhotoBytes) {
+  const sec = $('#sec-system', root);
+  let first = true;
+  let loading = false;
+  const load = async () => {
+    if (loading) return;
+    loading = true;
+    try {
+      const s = await api('GET', '/api/admin/system');
+      paintSystem(sec, s, avgPhotoBytes);
+      if (first && s.disk?.low) sec.open = true;
+      first = false;
+    } catch (err) {
+      $('[data-system]', sec).innerHTML = `<p class="small" style="color:var(--danger)">${esc(err.message)}</p>`;
+    } finally {
+      loading = false;
+    }
+  };
+  load();
+  sec.addEventListener('toggle', () => { if (sec.open) load(); });
+  const timer = setInterval(() => {
+    if (!sec.isConnected) clearInterval(timer);
+    else if (sec.open && document.visibilityState === 'visible') load();
+  }, SYSTEM_EVERY_MS);
+}
+
+function paintSystem(sec, { disk, memory, cpu }, avgPhotoBytes) {
+  const meter = (label, text, pct, color) => `
+    <div class="meter">
+      <div class="row between"><span>${esc(label)}</span><span class="num">${esc(text)}</span></div>
+      <div class="bar" style="--pct:${pct};--bar-color:${color}"><i></i></div>
+    </div>`;
+  const level = (pct) => (pct >= 90 ? 'var(--danger)' : pct >= 75 ? 'var(--warn)' : 'var(--accent)');
+  const memUsed = memory.total_bytes - memory.free_bytes;
+  const memPct = (memUsed / memory.total_bytes) * 100;
+  const diskPct = disk ? (disk.used_bytes / disk.total_bytes) * 100 : 0;
+  const room = disk && avgPhotoBytes ? Math.floor(Math.max(0, disk.free_bytes - disk.low_bytes) / avgPhotoBytes) : 0;
+
+  const hint = $('.sec-hint', sec);
+  hint.textContent = disk ? `${bytes(disk.free_bytes)} free${disk.low ? ', low' : ''}` : '';
+  hint.style.color = disk?.low ? 'var(--danger)' : '';
+  $('[data-system]', sec).innerHTML = `
+    ${disk?.low ? `<div class="warnbox">Storage is low: ${esc(bytes(disk.free_bytes))} left. If it fills up, the app can't save photos, meals or backups. Free up space on the laptop, or delete old entries under Clean-up.</div>` : ''}
+    ${disk
+      ? meter('Storage', `${bytes(disk.free_bytes)} free of ${bytes(disk.total_bytes)}`, diskPct, disk.low ? 'var(--danger)' : level(diskPct))
+      : '<p class="small muted">Storage could not be read.</p>'}
+    ${room ? `<p class="small muted">Room for about ${esc(room.toLocaleString())} more photos before the low-storage warning.</p>` : ''}
+    ${meter('Memory', `${bytes(memUsed)} of ${bytes(memory.total_bytes)} used`, memPct, level(memPct))}
+    ${meter('CPU', `${cpu.percent}% of ${cpu.cores} ${cpu.cores === 1 ? 'core' : 'cores'}`, cpu.percent, level(cpu.percent))}`;
 }
 
 function wireCleanup(root, refresh) {

@@ -97,7 +97,7 @@ export async function render(view) {
   const text = $('[data-text]', root);
   text.value = state.draftText;
   text.addEventListener('input', () => { state.draftText = text.value; });
-  $('[data-file]', root).addEventListener('change', onPhotoPicked);
+  for (const input of $$('[data-file]', root)) input.addEventListener('change', onPhotoPicked);
   // Tapping the mic must not steal focus from the text box (keeps the keyboard state as it was).
   $('[data-mic]', root).addEventListener('mousedown', (e) => e.preventDefault());
 
@@ -132,11 +132,13 @@ function shellHtml() {
         <span class="spinner"></span><span>Working out the nutrition...</span>
       </div>
       <div class="food-tools">
-        <button class="btn" type="button" data-act="photo">${ICON.camera}<span>Photo</span></button>
+        <button class="btn" type="button" data-act="camera" aria-label="Take a photo">${ICON.camera}<span>Camera</span></button>
+        <button class="btn" type="button" data-act="gallery" aria-label="Choose an existing picture">${ICON.gallery}<span>Gallery</span></button>
         <button class="btn" type="button" data-act="barcode">${ICON.barcode}<span>Barcode</span></button>
         <button class="btn" type="button" data-act="manual">${ICON.plus}<span>Manual</span></button>
       </div>
-      <input type="file" accept="image/*" capture="environment" data-file hidden>
+      <input type="file" accept="image/*" capture="environment" data-file="camera" hidden>
+      <input type="file" accept="image/*" data-file="gallery" hidden>
       <div class="food-recent" data-recent-wrap hidden>
         <div class="food-recent-head">
           <span class="subtitle">Quick log</span>
@@ -158,7 +160,8 @@ function onClick(e) {
     case 'today': selectDate(todayStr()); break;
     case 'day': selectDate(el.dataset.date); break;
     case 'retry': refresh(); break;
-    case 'photo': if (!state.analysing) $('[data-file]', ui.root).click(); break;
+    case 'camera':
+    case 'gallery': if (!state.analysing) $(`[data-file="${el.dataset.act}"]`, ui.root).click(); break;
     case 'photo-remove': state.draftImage = null; syncQuick(); break;
     case 'barcode': openBarcodeSheet(); break;
     case 'manual': openManualSheet(); break;
@@ -880,13 +883,13 @@ async function downscaleImage(file) {
       });
     } catch {
       cleanup();
-      throw new Error("That photo couldn't be read. Try taking it again.");
+      throw new Error("That picture couldn't be read. Try another one.");
     }
     width = source.naturalWidth;
     height = source.naturalHeight;
   }
   try {
-    if (!width || !height) throw new Error("That photo couldn't be read. Try taking it again.");
+    if (!width || !height) throw new Error("That picture couldn't be read. Try another one.");
     const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(width, height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(width * scale));

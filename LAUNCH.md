@@ -97,7 +97,8 @@ Go down this list once. Each line is something that has never been tried on a re
 Food
 - [ ] Type a meal and send. You get a review sheet in a few seconds; save it.
 - [ ] Tap the mic and say a meal. Allow the microphone when Chrome asks.
-- [ ] Take a photo of a meal, add a few words, send. Allow the camera when asked.
+- [ ] Tap **Camera**, take a photo of a meal, add a few words, send. Allow the camera when asked.
+- [ ] Tap **Gallery** and pick a picture you took earlier.
 - [ ] Scan a barcode on a packaged food.
 - [ ] Fix a number in a review sheet and save; log the same food again and check it says "your usual".
 - [ ] Star a meal as a favourite and log it again with one tap.
@@ -131,7 +132,7 @@ Away from home
 - [ ] In the Tailscale admin page (login.tailscale.com/admin/machines), open the laptop's menu and choose
       **Disable key expiry**. Otherwise the laptop drops off your network after about six months and the
       app becomes unreachable until you sign in again.
-- [ ] Fedora does not update itself. About once a month, run `sudo dnf upgrade -y` and then `sudo reboot`. That
+- [ ] Fedora does not normally install its own updates. About once a month, run `sudo dnf upgrade -y` and then `sudo reboot`. That
       also brings security fixes for Node.js and Tailscale. The app comes back by itself.
 
 ## Stage 5 - The first week
@@ -150,11 +151,15 @@ Connect with `ssh` as in Stage 1 first, then:
 - **Updating the app:** when there is a new version, run
 
   ```
-  cd /opt/mels-workshop
-  sudo bash update.sh
+  sudo bash /opt/mels-workshop/update.sh
   ```
 
-  It downloads the new version, installs what it needs and restarts the app. Your data and API key stay as they are.
+  It asks for your Fedora password, downloads the new version, installs what it needs and restarts the app. Your
+  data and API key stay as they are. Settings -> About shows the version.
+- **Updating from the phone:** install an SSH app (for example ConnectBot or Termux), keep Tailscale on, connect to
+  `yourname@laptop-name` (the first part of your app address) and run the same command. If the connection drops
+  halfway, run it again.
+- **Storage:** Settings -> Laptop shows free storage, memory and CPU use, and warns when less than 2 GB is free.
 - **Changing the API key:** run `sudo nano /opt/mels-workshop/.env`, edit the `ANTHROPIC_API_KEY=` line, save
   (Ctrl+O, Enter, Ctrl+X), then run `sudo systemctl restart mels-workshop`.
 - **Backups:** the app saves a daily copy of the database in `data/backups`. Once a month, also copy everything,

@@ -119,6 +119,10 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   a logind drop-in ignores the lid. Tested in a Fedora 45 container with real systemd and logind, and the real Tailscale client
   signing in through a local Headscale server. **Not tested:** the real dnf packages, `tailscale serve` with a real HTTPS
   certificate, SELinux enforcing, a real lid.
+- 2026-12-23: v0.2.0. Installed on the real laptop (Fedora 45 Server) and opened on the Android phone, in Chrome and from the home screen.
+  Food has separate Camera and Gallery buttons (two file inputs, with and without `capture`); Settings has a Laptop section (storage,
+  memory, CPU). Tested in headless Chromium at 360 px, including a simulated 1.5 GB disk; the Android picker itself not checked.
+  Bump the version in `package.json` with each release, so Settings -> About shows whether an update arrived.
 - Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
   plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
@@ -154,6 +158,9 @@ shown to Mel as-is in a toast, so write it for a person.
 
 ### Admin (Settings tab, `server/admin.js`)
 - `GET /api/admin/overview` -> `{ usage: { month: {key, calls, cost_usd, budget_usd}, months: [12 x {month, calls, cost_usd}], year: {year, calls, cost_usd, projected_usd}, avg_cost_usd, total_calls }, data: { counts, first_entry, db_bytes, photos_bytes, photo_files }, backups: { count, daily_count, last_at, last_name, keep, total_bytes }, about: { version, node, uptime_s, started_at, model, ai_key_set } }`. Projected = year-to-date cost / day of year x days in year. No key material is ever returned.
+- `GET /api/admin/system` -> `{ disk: { free_bytes, used_bytes, total_bytes, low_bytes, low } | null, memory: { free_bytes, total_bytes }, cpu: { percent, cores } }`
+  for the laptop (disk = the one holding `data/`; `low` below 2 GB free). Takes half a second, because CPU use is sampled. Settings -> Laptop
+  polls it every 5 s only while that section is open; the section opens itself with a warning when `low`.
 - `PUT /api/admin/backup` -> `{ ok, name }` snapshot now; `GET /api/admin/backups` -> `{ backups: [{ name, bytes, at, kind }] }`.
   Backups are `VACUUM INTO` snapshots in `data/backups/workshop-YYYY-MM-DD.db` (server local date). The server checks at startup and every
   30 min and writes today's if missing; keeps the newest 14 daily files (and 5 `...-preclean.db` safety copies). Database only, not photos.
