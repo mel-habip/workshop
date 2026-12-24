@@ -121,7 +121,8 @@ export function computePrs(exerciseIds = null) {
       if (b.workout !== null) b.prior++;
       b.workout = s.workout_id;
     }
-    const w = s.weight || 0;
+    // Compared to 2 decimals of a kg, so a weight that went through pounds and back still matches.
+    const w = Math.round((s.weight || 0) * 100) / 100;
     const r = s.reps || 0;
     const e = e1rm(w, r);
     const key = Math.round(w * 100);
@@ -271,10 +272,11 @@ function workoutSuggestions({ params, query }) {
   if (!w) throw notFound('Workout');
   const only = query.get('exercise_id');
   const out = {};
+  const unit = getSettings().weight_unit;
   for (const we of workoutExercises(id)) {
     if (only && String(we.exercise_id) !== only) continue;
     out[we.exercise_id] = suggestProgression({
-      kind: we.kind, name: we.name, today: w.date, plan: we.plan,
+      kind: we.kind, name: we.name, today: w.date, plan: we.plan, unit,
       sessions: exerciseSessions(we.exercise_id, { before: w }),
     });
   }
@@ -758,8 +760,8 @@ function listBodyWeight() {
 function putBodyWeight({ params, body }) {
   const date = reqDate(params.date);
   const kg = num(obj(body).kg, 'kg');
-  if (kg < 20 || kg > 400) throw bad('Body weight must be between 20 and 400 kg.');
-  const v = Math.round(kg * 10) / 10;
+  if (kg < 20 || kg > 400) throw bad('Body weight must be between 20 and 400 kg (44 to 880 lb).');
+  const v = Math.round(kg * 10000) / 10000; // fine enough to give back the pounds Mel typed
   db.prepare('INSERT INTO body_weight (date, kg) VALUES (?, ?) ON CONFLICT(date) DO UPDATE SET kg = excluded.kg').run(date, v);
   return { date, kg: v };
 }

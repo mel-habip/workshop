@@ -2,7 +2,7 @@
 // warm-ups, rest timer, workout clock, time editing, routines and the finish summary.
 import {
   api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet,
-  todayStr, toDateStr, fmtDate, fmtNum, getSettings, navigate, fun,
+  todayStr, toDateStr, fmtDate, fmtNum, getSettings, navigate, fun, gymUnit, gymW, gymKg,
 } from '../core.js';
 import {
   ICON, REST_CHOICES, num, plural, setVolume, fmtVol, setText, prText, prBadge, backHeader,
@@ -55,7 +55,7 @@ function summaryText(st) {
   const total = st.exercises.length;
   const exText = isOpen(st) && done < total ? `${done} of ${plural(total, 'exercise')}` : plural(done, 'exercise');
   const parts = [exText, plural(working.length, 'set')];
-  if (vol) parts.push(`${fmtVol(vol)} kg`);
+  if (vol) parts.push(`${fmtVol(vol)} ${gymUnit()}`);
   if (km) parts.push(`${fmtNum(km, 2)} km`);
   if (prs) parts.push(plural(prs, 'PR'));
   return parts.join(' · ');
@@ -166,7 +166,7 @@ function buildCard(st, we) {
       <div class="g-add">
         <div class="g-fields">
           ${cardio ? field('minutes', 'min', 'decimal', 1) + field('distance', 'km', 'decimal', 0.5)
-                   : field('weight', 'kg', 'decimal', 2.5) + field('reps', 'reps', 'numeric', 1)}
+                   : field('weight', gymUnit(), 'decimal', gymUnit() === 'lb' ? 5 : 2.5) + field('reps', 'reps', 'numeric', 1)}
         </div>
         <div class="g-add-row">
           <button class="chip g-warm" data-warm aria-pressed="false" title="Mark as warm-up">Warm-up</button>
@@ -330,7 +330,7 @@ function fillInputs(card, we, src) {
   const keys = we.kind === 'cardio' ? ['minutes', 'distance'] : ['weight', 'reps'];
   for (const k of keys) {
     const input = $(`[data-in="${k}"]`, card);
-    if (input) input.value = src[k] == null ? '' : fmtNum(src[k], 2);
+    if (input) input.value = src[k] == null ? '' : fmtNum(k === 'weight' ? gymW(src[k]) : src[k], 2);
   }
   setWarm(card, Boolean(src.warmup));
 }
@@ -358,8 +358,8 @@ function paintLast(st, exId) {
   const working = data.sets.filter((s) => !s.warmup);
   const warm = data.sets.length - working.length;
   const el = $('[data-last]', card);
-  const kg = we.kind !== 'cardio' && working.some((s) => s.weight) ? ' kg' : '';
-  el.textContent = `Last · ${fmtDate(data.workout.date)}: ${working.map((s) => setText(s, we.kind)).join(', ')}${kg}${warm ? ` (+${warm} W)` : ''}`;
+  const unit = we.kind !== 'cardio' && working.some((s) => s.weight) ? ` ${gymUnit()}` : '';
+  el.textContent = `Last · ${fmtDate(data.workout.date)}: ${working.map((s) => setText(s, we.kind)).join(', ')}${unit}${warm ? ` (+${warm} W)` : ''}`;
   el.hidden = false;
 }
 
@@ -390,7 +390,7 @@ function readInputs(card, we) {
   const weight = num($('[data-in="weight"]', card).value);
   if (!reps || Number.isNaN(reps) || reps <= 0) throw new Error('Enter the reps first.');
   if (Number.isNaN(weight)) throw new Error('Weight is not a number.');
-  return { weight, reps: Math.round(reps), warmup };
+  return { weight: gymKg(weight), reps: Math.round(reps), warmup };
 }
 
 function addFromInputs(st, exId, card) {
@@ -429,14 +429,15 @@ function openSetSheet(st, setId) {
   const we = weOf(st, s.exercise_id);
   const cardio = we.kind === 'cardio';
   let warmup = Boolean(s.warmup);
+  const shown = (key, digits) => fmtNum(key === 'weight' ? gymW(s.weight) : s[key], digits);
   const input = (key, label, mode, digits) => `<label class="field"><span>${label}</span>
-    <input class="input g-input" data-e="${key}" inputmode="${mode}" value="${esc(fmtNum(s[key], digits))}"></label>`;
+    <input class="input g-input" data-e="${key}" inputmode="${mode}" value="${esc(shown(key, digits))}"></label>`;
   const sheet = openSheet(`
     <h2 class="g-sheet-title">${esc(we.name)}</h2>
     ${s.pr?.length ? `<div class="small">${prBadge(s.pr)} <span class="muted">${esc(prText(s.pr))}</span></div>` : ''}
     <div class="g-fields">
       ${cardio ? input('minutes', 'Minutes', 'decimal', 2) + input('distance', 'Distance (km)', 'decimal', 2)
-               : input('weight', 'Weight (kg)', 'decimal', 2) + input('reps', 'Reps', 'numeric', 0)}
+               : input('weight', `Weight (${gymUnit()})`, 'decimal', 2) + input('reps', 'Reps', 'numeric', 0)}
     </div>
     <button class="chip g-warm${warmup ? ' active' : ''}" data-warm aria-pressed="${warmup}">Warm-up set (not counted in volume, PRs or charts)</button>
     <div class="row">
@@ -459,6 +460,8 @@ function openSetSheet(st, setId) {
       const v = num(el.value);
       if (Number.isNaN(v)) return toast('Enter valid numbers.', { error: true });
       body[el.dataset.e] = el.dataset.e === 'reps' && v != null ? Math.round(v) : v;
+      // An untouched weight keeps its exact stored value rather than making a round trip through the gym unit.
+      if (el.dataset.e === 'weight') body.weight = el.value === shown('weight', 2) ? s.weight : gymKg(v);
     }
     if (cardio ? !body.minutes : !body.reps) return toast(cardio ? 'Minutes are required.' : 'Reps are required.', { error: true });
     e.currentTarget.disabled = true;
@@ -771,7 +774,7 @@ export async function openSummary(st, justFinished) {
     <div class="g-stats">
       ${stat('Duration', esc(fmtDur(s.duration_s) || '-'), p && delta(mins(s.duration_s), mins(p.duration_s), String, ' min', true))}
       ${showKm ? stat('Distance', `${esc(fmtNum(s.distance, 2))} km`, p && delta(s.distance, p.distance, (v) => fmtNum(v, 2), ' km'))
-               : stat('Volume', `${esc(fmtVol(s.volume))} kg`, p && delta(s.volume, p.volume, fmtVol, ' kg'))}
+               : stat('Volume', `${esc(fmtVol(s.volume))} ${gymUnit()}`, p && delta(s.volume, p.volume, fmtVol, ` ${gymUnit()}`))}
       ${stat('Sets', `${s.sets}${s.warmup_sets ? `<span class="muted small"> +${s.warmup_sets}W</span>` : ''}`, p && delta(s.sets, p.sets, String))}
       ${stat('Exercises', s.exercises, p && delta(s.exercises, p.exercises, String))}
     </div>

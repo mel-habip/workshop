@@ -2,7 +2,7 @@
 // matched to his exercise library; a review sheet lets him fix everything before a single row is saved.
 // Two modes: inside an open workout (sets are added to it), or from the gym home to log a whole workout
 // that already happened (the workout is created with its sets in one go).
-import { api, esc, $, $$, toast, attempt, openSheet, closeSheet, toDateStr, fmtNum, navigate, fun } from '../core.js';
+import { api, esc, $, $$, toast, attempt, openSheet, closeSheet, toDateStr, fmtNum, navigate, fun, gymUnit, gymW, gymKg } from '../core.js';
 import { ICON, num, plural, localInputValue, pickExercise, loadExercises, invalidateExercises } from './common.js';
 import { MIC_ICON, canDictate, wireMic, startDictation, abortDictation } from '../dictate.js';
 
@@ -45,6 +45,8 @@ export function openVoiceLog({ workoutId = null, onLogged, text = '' } = {}) {
       toast(res.note || "I couldn't find any sets in that. Try naming the exercise, weight and reps.", { error: true });
       return;
     }
+    // The review sheet works in the gym unit; logAll turns the weights back into kg.
+    for (const g of res.groups) for (const s of g.sets) s.weight = gymW(s.weight);
     const now = new Date();
     const mins = res.duration_min || 60;
     openReview({
@@ -166,7 +168,7 @@ function groupHtml(g, gi) {
     return `<div class="g-rv-set${s.warmup ? ' warm' : ''}">
       <span class="g-set-n">${s.warmup ? 'W' : ++k}</span>
       ${cardio ? inp('minutes', 'min', 'decimal') + inp('distance', 'km', 'decimal')
-               : inp('weight', 'kg', 'decimal', s.guessed ? 'guess' : '') + '<span class="muted">×</span>' + inp('reps', 'reps', 'numeric')}
+               : inp('weight', gymUnit(), 'decimal', s.guessed ? 'guess' : '') + '<span class="muted">×</span>' + inp('reps', 'reps', 'numeric')}
       <button class="chip g-rv-w${s.warmup ? ' active' : ''}" data-warm="${id}" aria-pressed="${s.warmup}" title="Warm-up">W</button>
       <button class="btn btn-ghost g-mini" data-rms="${id}" aria-label="Remove this set">${ICON.x}</button>
     </div>`;
@@ -228,7 +230,7 @@ async function logAll(r, btn) {
     }
     const sets = r.groups.flatMap((g) => g.sets.map((s) => (g.kind === 'cardio'
       ? { exercise_id: g.exercise_id, minutes: s.minutes ?? null, distance: s.distance ?? null, warmup: s.warmup }
-      : { exercise_id: g.exercise_id, weight: s.weight || null, reps: Math.round(s.reps), warmup: s.warmup })));
+      : { exercise_id: g.exercise_id, weight: gymKg(s.weight || null), reps: Math.round(s.reps), warmup: s.warmup })));
     if (r.past) {
       return api('POST', '/api/workouts', {
         date: toDateStr(started), name: (r.name || '').trim() || 'Workout',

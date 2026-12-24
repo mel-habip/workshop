@@ -2,7 +2,7 @@
 // body weight, and the searchable history.
 import {
   api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet,
-  todayStr, addDays, fmtDate, fmtNum, getSettings, navigate, fun,
+  todayStr, addDays, fmtDate, fmtNum, getSettings, navigate, fun, gymUnit, bodyUnit, bodyW, bodyKg,
 } from '../core.js';
 import { ICON, plural, fmtVol, setText, parseTs, workoutWhen, liveClock, STALE_MS } from './common.js';
 import { consistencyGrid, weekBars, sparkline, lineChart } from './charts.js';
@@ -171,13 +171,13 @@ function weekCard(ov, today) {
       <div><div class="g-big num${met ? ' g-up' : ''}">${tw.workouts}<span class="muted g-of">/${ov.goal}</span></div><div class="muted small">this week</div></div>
       <div><div class="g-big num">${ov.streak}</div><div class="muted small">wk streak</div></div>
       <div><div class="g-big num">${tw.sets}</div><div class="muted small">sets</div></div>
-      <div><div class="g-big num">${esc(fmtVol(tw.volume))}</div><div class="muted small">${cmp || 'kg lifted'}</div></div>
+      <div><div class="g-big num">${esc(fmtVol(tw.volume))}</div><div class="muted small">${cmp || `${gymUnit()} lifted`}</div></div>
     </div>
     <div class="g-week-charts">
       ${consistencyGrid(ov.days, today)}
       ${weekBars(ov.weeks)}
     </div>
-    <div class="row between muted g-caption"><span>12 weeks · sets per day</span><span>kg per week</span></div>
+    <div class="row between muted g-caption"><span>12 weeks · sets per day</span><span>${gymUnit()} per week</span></div>
   </section>`;
 }
 
@@ -187,7 +187,7 @@ function lastCard(w, prs) {
     ${w ? `<a class="g-lastw" href="#workout/${w.id}">
       <div class="row between"><span class="subtitle">Last workout</span><span class="muted small">${esc(workoutWhen(w))}</span></div>
       <div class="row between"><b class="g-lastw-name">${esc(w.name)}</b>
-        <span class="small num">${plural(w.set_count, 'set')}${w.volume ? ` · ${esc(fmtVol(w.volume))} kg` : ''}${w.pr_count ? ` · <span class="g-up">${plural(w.pr_count, 'PR')}</span>` : ''}</span></div>
+        <span class="small num">${plural(w.set_count, 'set')}${w.volume ? ` · ${esc(fmtVol(w.volume))} ${gymUnit()}` : ''}${w.pr_count ? ` · <span class="g-up">${plural(w.pr_count, 'PR')}</span>` : ''}</span></div>
     </a>` : ''}
     ${prs.length ? `<div class="subtitle g-prs-title">Recent records · 30 days</div>
       ${prs.map((p) => `<a class="g-prrow" href="#exercise/${p.exercise_id}">
@@ -218,16 +218,16 @@ function bwStats(entries) {
   const latest = entries[0];
   const cutoff = addDays(latest.date, -30);
   const older = [...entries].reverse().find((e) => e.date >= cutoff && e.date !== latest.date);
-  return { latest, change: older ? latest.kg - older.kg : null, since: older?.date };
+  return { latest, change: older ? bodyW(latest.kg) - bodyW(older.kg) : null, since: older?.date };
 }
 
 function bodyWeightCard(entries) {
   const s = bwStats(entries);
-  const recent = entries.filter((e) => s && e.date >= addDays(s.latest.date, -30)).reverse().map((e) => ({ date: e.date, value: e.kg }));
+  const recent = entries.filter((e) => s && e.date >= addDays(s.latest.date, -30)).reverse().map((e) => ({ date: e.date, value: bodyW(e.kg) }));
   return `<button class="card g-bw" data-bw aria-label="Body weight log">
     <div class="grow">
       <div class="subtitle">Body weight</div>
-      ${s ? `<div><span class="g-big num">${esc(fmtNum(s.latest.kg))}</span> <span class="muted">kg</span>
+      ${s ? `<div><span class="g-big num">${esc(fmtNum(bodyW(s.latest.kg)))}</span> <span class="muted">${bodyUnit()}</span>
         ${s.change != null ? `<span class="small num g-bw-change">${s.change > 0 ? '+' : s.change < 0 ? '−' : '±'}${esc(fmtNum(Math.abs(s.change)))} / 30 d</span>` : ''}</div>
         <div class="muted small">${esc(fmtDate(s.latest.date))}</div>`
       : '<div class="muted small">Tap to log your weight.</div>'}
@@ -241,26 +241,27 @@ function openBodyWeightSheet(initial, onChanged, alreadyChanged = false) {
   let entries = initial;
   let changed = alreadyChanged;
   const sheet = openSheet('', { onClose: () => { if (changed && location.hash === '#gym') onChanged(); } });
-  const paint = (date = todayStr(), kg = '') => {
+  const paint = (date = todayStr()) => {
     const existing = entries.find((e) => e.date === date);
-    const pts = entries.slice(0, 90).reverse().map((e) => ({ date: e.date, value: e.kg }));
+    const unit = bodyUnit();
+    const pts = entries.slice(0, 90).reverse().map((e) => ({ date: e.date, value: bodyW(e.kg) }));
     sheet.innerHTML = `
       <div class="sheet-handle"></div>
       <h2 class="g-sheet-title">Body weight</h2>
       <div class="g-bw-form">
         <input class="input" type="date" data-date value="${esc(date)}" max="${esc(todayStr())}" aria-label="Date">
-        <input class="input g-input" data-kg inputmode="decimal" placeholder="kg" value="${esc(kg || (existing ? fmtNum(existing.kg) : ''))}" aria-label="Weight in kg">
+        <input class="input g-input" data-kg inputmode="decimal" placeholder="${unit}" value="${esc(existing ? fmtNum(bodyW(existing.kg)) : '')}" aria-label="Weight in ${unit}">
         <button class="btn btn-primary" data-save>${existing ? 'Update' : 'Save'}</button>
       </div>
-      ${pts.length >= 2 ? `<div class="g-chart">${lineChart(pts, 'kg', { height: 100, invertGood: true })}</div>` : ''}
+      ${pts.length >= 2 ? `<div class="g-chart">${lineChart(pts, unit, { height: 100, invertGood: true })}</div>` : ''}
       <div class="list g-bw-list">${entries.map((e, i) => {
         const prev = entries[i + 1];
-        const d = prev ? e.kg - prev.kg : null;
+        const d = prev ? bodyW(e.kg) - bodyW(prev.kg) : null;
         return `<div class="g-bw-row">
           <button class="list-item grow" data-edit="${esc(e.date)}">
             <span class="grow">${esc(fmtDate(e.date))}</span>
             <span class="muted small num">${d == null ? '' : `${d > 0 ? '+' : d < 0 ? '−' : '±'}${esc(fmtNum(Math.abs(d)))}`}</span>
-            <b class="num g-bw-kg">${esc(fmtNum(e.kg))} kg</b>
+            <b class="num g-bw-kg">${esc(fmtNum(bodyW(e.kg)))} ${unit}</b>
           </button>
           <button class="btn btn-ghost btn-icon" data-del="${esc(e.date)}" aria-label="Delete ${esc(fmtDate(e.date))}">${ICON.x}</button>
         </div>`;
@@ -272,9 +273,9 @@ function openBodyWeightSheet(initial, onChanged, alreadyChanged = false) {
     kgEl.onkeydown = (e) => { if (e.key === 'Enter') $('[data-save]', sheet).click(); };
     $('[data-save]', sheet).onclick = async (e) => {
       const v = Number(kgEl.value.replace(',', '.'));
-      if (!kgEl.value.trim() || !Number.isFinite(v)) { toast('Enter your weight in kg.', { error: true }); return; }
+      if (!kgEl.value.trim() || !Number.isFinite(v)) { toast(`Enter your weight in ${unit}.`, { error: true }); return; }
       e.currentTarget.disabled = true;
-      const saved = await attempt(() => api('PUT', `/api/bodyweight/${dateEl.value}`, { kg: v }));
+      const saved = await attempt(() => api('PUT', `/api/bodyweight/${dateEl.value}`, { kg: bodyKg(v) }));
       if (!saved) { e.currentTarget.disabled = false; return; }
       changed = true;
       fun('weight');
@@ -311,7 +312,7 @@ function histRow(w, low) {
     </div>
     <div class="g-hist-stats num small">
       <div>${w.exercise_count} ex · ${w.set_count} ${w.set_count === 1 ? "set" : "sets"}</div>
-      <div class="muted">${w.volume ? `${esc(fmtVol(w.volume))} kg` : '&nbsp;'}</div>
+      <div class="muted">${w.volume ? `${esc(fmtVol(w.volume))} ${gymUnit()}` : '&nbsp;'}</div>
     </div>
   </a>`;
 }

@@ -1,7 +1,7 @@
 // Routines (#routines): saved workouts to start from. Edit name, exercise order, set counts.
 // "Build" asks the AI to draft routines from a goal; each draft opens in the same editor and nothing is
 // saved (not even a proposed new exercise) until Mel taps Save there.
-import { api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet, todayStr, fmtDate, fmtNum, navigate } from '../core.js';
+import { api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet, todayStr, fmtDate, fmtNum, navigate, gymW } from '../core.js';
 import { ICON, plural, setText, backHeader, pickExercise, loadExercises, invalidateExercises } from './common.js';
 import { MIC_ICON, canDictate, wireMic, abortDictation } from '../dictate.js';
 
@@ -47,7 +47,7 @@ function setsSummary(x) {
   const first = work[0];
   const same = work.every((s) => s.reps === first.reps && s.weight === first.weight && s.minutes === first.minutes && s.distance === first.distance);
   if (x.kind === 'cardio') return first.minutes || first.distance ? setText(first, 'cardio') : plural(work.length, 'set');
-  const body = same && first.reps ? `${work.length}×${first.reps}${first.weight ? ` @ ${fmtNum(first.weight, 2)}` : ''}` : plural(work.length, 'set');
+  const body = same && first.reps ? `${work.length}×${first.reps}${first.weight ? ` @ ${fmtNum(gymW(first.weight), 2)}` : ''}` : plural(work.length, 'set');
   return `${body}${warm ? ` +${warm}W` : ''}`;
 }
 

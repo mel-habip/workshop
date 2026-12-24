@@ -193,11 +193,13 @@ export const DEFAULT_SETTINGS = {
   goal_fat: 70,
   weekly_goal: 4,   // gym: workouts per week
   rest_seconds: 90, // gym: default rest timer
+  weight_unit: 'lb', // gym weights as typed and shown: 'kg' | 'lb' (stored in kg either way)
+  body_unit: 'kg',   // body weight as typed and shown: 'kg' | 'lb' (stored in kg either way)
   ai_budget_month: 0.8, // USD: food analysis is refused once this calendar month's AI cost reaches it
 };
 
-// Units are fixed by Mel's decision (2026-12-17): kilograms and kilometres, not configurable.
-const FIXED_UNITS = { weight_unit: 'kg', distance_unit: 'km' };
+// Distance is always kilometres. Food is always grams.
+const FIXED_UNITS = { distance_unit: 'km' };
 
 export function getSettings() {
   const out = { ...DEFAULT_SETTINGS };

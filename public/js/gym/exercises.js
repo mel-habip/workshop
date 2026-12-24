@@ -1,5 +1,5 @@
 // Exercise library (#exercises) and one exercise's history and progress (#exercise/ID).
-import { api, esc, $, $$, toast, attempt, openSheet, closeSheet, fmtDate, fmtNum, todayStr, addDays, navigate } from '../core.js';
+import { api, esc, $, $$, toast, attempt, openSheet, closeSheet, fmtDate, fmtNum, todayStr, addDays, navigate, gymUnit, gymW } from '../core.js';
 import { ICON, MUSCLES, REST_CHOICES, plural, e1rm, setText, prBadge, backHeader, loadExercises, invalidateExercises } from './common.js';
 import { lineChart } from './charts.js';
 
@@ -52,7 +52,7 @@ function bestText(e) {
     if (e.best_distance) return `${fmtNum(e.best_distance, 2)} km`;
     return e.best_minutes ? `${fmtNum(e.best_minutes)} min` : '';
   }
-  if (e.best_weight) return `${fmtNum(e.best_weight, 2)} kg`;
+  if (e.best_weight) return `${fmtNum(gymW(e.best_weight), 2)} ${gymUnit()}`;
   return e.best_reps ? `${e.best_reps} reps` : '';
 }
 
@@ -65,7 +65,7 @@ function libRow(e) {
     </div>
     <div class="g-hist-stats num small">
       <div>${esc(best)}</div>
-      <div class="muted">${e.best_e1rm ? `1RM ~${esc(fmtNum(e.best_e1rm, 0))}` : e.sessions ? plural(e.sessions, 'session') : '&nbsp;'}</div>
+      <div class="muted">${e.best_e1rm ? `1RM ~${esc(fmtNum(gymW(e.best_e1rm), 0))}` : e.sessions ? plural(e.sessions, 'session') : '&nbsp;'}</div>
     </div>
   </a>`;
 }
@@ -163,8 +163,8 @@ export async function renderExercise(view, params) {
     } else {
       const heavy = allWork.reduce((b, s) => ((s.weight || 0) > (b?.weight || 0) ? s : b), null);
       const top = allWork.reduce((b, s) => (e1rm(s.weight, s.reps) > e1rm(b?.weight, b?.reps) ? s : b), null);
-      bests = best('Heaviest', heavy?.weight || 0, 'kg')
-        + best('Est. 1RM', top ? e1rm(top.weight, top.reps) : 0, 'kg', top ? setText(top, 'strength') : '')
+      bests = best('Heaviest', gymW(heavy?.weight || 0), gymUnit())
+        + best('Est. 1RM', top ? gymW(e1rm(top.weight, top.reps)) : 0, gymUnit(), top ? setText(top, 'strength') : '')
         + best('Most reps', maxOf(allWork, (s) => s.reps), '');
     }
   }
@@ -208,9 +208,9 @@ export async function renderExercise(view, params) {
         { label: 'Pace', unit: 'min/km', invert: true, value: (s) => { const d = sumIn(s, (x) => x.distance); return d ? sumIn(s, (x) => x.minutes) / d : 0; } },
       ]
     : [
-        { label: 'Est. 1RM', unit: 'kg', value: (s) => maxIn(s, (x) => e1rm(x.weight, x.reps)) },
-        { label: 'Top weight', unit: 'kg', value: (s) => maxIn(s, (x) => x.weight) },
-        { label: 'Volume', unit: 'kg', value: (s) => sumIn(s, (x) => (x.weight || 0) * (x.reps || 0)) },
+        { label: 'Est. 1RM', unit: gymUnit(), value: (s) => gymW(maxIn(s, (x) => e1rm(x.weight, x.reps))) },
+        { label: 'Top weight', unit: gymUnit(), value: (s) => gymW(maxIn(s, (x) => x.weight)) },
+        { label: 'Volume', unit: gymUnit(), value: (s) => gymW(sumIn(s, (x) => (x.weight || 0) * (x.reps || 0))) },
         { label: 'Reps', unit: 'reps', value: (s) => sumIn(s, (x) => x.reps) },
       ];
   const ordered = [...sessions].reverse();

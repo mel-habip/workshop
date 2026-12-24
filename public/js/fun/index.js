@@ -4,7 +4,7 @@
 //          foodScreen root · gymScreen view
 // The server decides what was earned (POST /api/fun/check); this module only presents it.
 // Console helpers for testing: window.__fun (see the bottom of this file).
-import { api, esc, $, todayStr, navigate } from '../core.js';
+import { api, esc, $, todayStr, navigate, getSettings } from '../core.js';
 import { burst, cheer, calm, setCalm, clearCheers } from './celebrate.js';
 import { line, tagline, fmtKg, fmtDur, pianos } from './lines.js';
 import * as whimsy from './whimsy.js';
@@ -19,6 +19,7 @@ const tz = () => new Date().getTimezoneOffset();
 /** Ask the server what is new after an action and present it. Calls run one at a time. */
 function check(after, extra = {}, opts = {}) {
   const run = async () => {
+    await getSettings(); // cards show weights in the gym unit
     const res = await api('POST', '/api/fun/check', { today: todayStr(), tz: tz(), after, ...extra });
     last = res;
     present(res, opts);

@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, getSettings, saveSettings, DEFAULT_SETTINGS, photoDir } from './db.js';
+import { UNITS } from '../public/js/units.js';
 import { hasCredentials } from './ai.js';
 import { registerFoodRoutes } from './food.js';
 import { registerGymRoutes } from './gym.js';
@@ -63,7 +64,10 @@ const plain = (row) => (row ? { ...row } : row); // node:sqlite rows have a null
 function putSettings(body) {
   const patch = obj(body);
   for (const [k, v] of Object.entries(patch)) {
-    if (k in DEFAULT_SETTINGS) num(v, k);
+    if (typeof DEFAULT_SETTINGS[k] === 'number') num(v, k);
+  }
+  for (const k of ['weight_unit', 'body_unit']) {
+    if (k in patch && !UNITS.includes(patch[k])) throw bad('Weight unit must be kg or lb.');
   }
   if ('weekly_goal' in patch && (!Number.isInteger(patch.weekly_goal) || patch.weekly_goal < 1 || patch.weekly_goal > 14)) {
     throw bad('The weekly workout goal must be a whole number from 1 to 14.');

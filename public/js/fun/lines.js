@@ -3,6 +3,8 @@
 // localStorage), so even daily moments take weeks to cycle. {placeholders} are filled from data.
 // Rule for new copy: playful, a bit silly, never shaming. Mel is the only reader.
 
+import { gymUnit, gymW } from '../core.js';
+
 export const LINES = {
   first_meal: [
     'First bite of the day, logged. The tracker is awake now too.',
@@ -251,7 +253,8 @@ export function line(kind, data = {}) {
 const fmt = (n, digits = 0) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: 0 });
 const nice = (n) => (n >= 100 ? fmt(n) : n >= 10 ? fmt(n, 1) : fmt(n, 2));
 export function fmtKg(kg) {
-  return kg >= 10000 ? `${fmt(kg / 1000, 1)} t` : `${fmt(kg)} kg`;
+  if (gymUnit() === 'kg' && kg >= 10000) return `${fmt(kg / 1000, 1)} t`;
+  return `${fmt(gymW(kg))} ${gymUnit()}`;
 }
 export function fmtDur(sec) {
   if (sec == null) return 'no time at all';

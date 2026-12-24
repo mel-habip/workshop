@@ -131,6 +131,9 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-23: v0.3.0. Home-screen name is "Mel's Workshop" (manifest `short_name`). Phone notifications (see "Notifications").
   Tested with `scripts/test-notify.mjs` and end to end in Chromium with a stand-in push service. **Not tested:** delivery through
   Google's real push service, and how it looks on the phone.
+- 2026-12-24: v0.4.0. Gym and body weight units. Checked against a scratch server with a fake model (no API key): settings,
+  logging and editing in lb, the unit switch, hints, Say sets parse, routine draft, Pip logging, plate badge, screens at
+  360 px. **Not tried:** how the real model handles the changed parse / Pip instructions.
 - Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
   plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
@@ -155,9 +158,11 @@ rules are at the top of `server/notify.js`; `due()` is pure and covered by `node
 
 - Dates are local calendar days as `YYYY-MM-DD` strings, always computed **on the phone** and sent to
   the server. The server never derives "today", except for reminders (`server/notify.js`), which use the phone's stored time zone.
-- Units are fixed: kilograms and kilometres (Mel's decision, 2026-12-17). There is no unit setting in the UI.
-  `GET /api/settings` still returns `weight_unit: "kg"` and `distance_unit: "km"` as constants so screens have one
-  place to read the labels from; `PUT` ignores them.
+- Weight units (Mel, 2026-12-24): gym weights (`weight_unit`, default `lb`) and body weight (`body_unit`, default
+  `kg`) are set separately in Settings -> Gym. **The database and every API field stay in kg**; pounds exist only where a
+  number is typed, spoken or shown (screens, Pip, gym AI prompts, hints, badges), converted with `public/js/units.js`
+  (imported by the server too). Never store or send pounds. CSV exports are kg. Food is grams, distance is km
+  (`distance_unit` is a constant).
 - Food macros are grams; calories are kcal.
 - Timestamps (`started_at`, `finished_at`, `created_at`) are stored and returned in UTC as SQLite's
   `YYYY-MM-DD HH:MM:SS` (what `datetime('now')` writes, no zone letter). Clients parse them as UTC
@@ -172,8 +177,8 @@ All JSON. Errors are `{ "error": "human readable message" }` with a 4xx/5xx stat
 shown to Mel as-is in a toast, so write it for a person.
 
 ### Settings and usage
-- `GET /api/settings` -> `{ goal_calories, goal_protein, goal_carbs, goal_fat, weekly_goal, rest_seconds, weight_unit, distance_unit }`
-  (`weekly_goal`: gym workouts per week, default 4, whole number 1-14; `rest_seconds`: default rest timer, default 90, 10-900)
+- `GET /api/settings` -> `{ goal_calories, goal_protein, goal_carbs, goal_fat, weekly_goal, rest_seconds, weight_unit, body_unit, distance_unit }`
+  (`weight_unit` / `body_unit`: `kg` or `lb`, see Dates and units; `weekly_goal`: gym workouts per week, default 4, whole number 1-14; `rest_seconds`: default rest timer, default 90, 10-900)
 - `PUT /api/settings` body: any subset of those keys -> the full settings object
 - `GET /api/status` -> `{ ai_ready: bool, model, usage: { year, calls, cost_usd } }` (usage for the current calendar year, UTC)
 - Settings also holds `ai_budget_month` (USD, default 0.80, 0-1000). `analyzeFood` (checked first, before the API-key check)
@@ -242,7 +247,7 @@ never calls the AI.
 - `POST /api/food/favorites/:id/log` body `{ date, meal }` -> 201 `{ entries: [entry], favorite }` (entries have source `relog`)
 
 ### Gym
-Units are kg and km. Progression hints are plain rules (no AI). The AI is used only by `/api/gym/parse`, `POST /api/gym/coach`
+API weights are kg (see Dates and units), distances km. Progression hints are plain rules (no AI). The AI is used only by `/api/gym/parse`, `POST /api/gym/coach`
 and `/api/routines/draft` (all in `server/gym-ai.js`, all on a tap, all through `askModel` and its monthly budget guard).
 
 An **exercise**: `{ id, name, muscle, kind, note, rest_seconds, archived }` where `kind` is `strength | cardio`, `note` is a
@@ -322,7 +327,7 @@ Overview and body weight:
   sets this week. `recent_prs`: up to 5 PR sets from the last 30 days, newest per exercise, `set + pr + { date, exercise_name, exercise_kind }`.
   `next_routine`: `{ id, name, last_date, exercise_count }` the routine done least recently (never-done first), or null.
 - `GET /api/bodyweight` -> `{ entries: [{ date, kg }] }` newest first, up to 1000 (one value per day)
-- `PUT /api/bodyweight/:date` body `{ kg }` -> `{ date, kg }` creates or replaces that day (20-400 kg, stored to 0.1)
+- `PUT /api/bodyweight/:date` body `{ kg }` -> `{ date, kg }` creates or replaces that day (20-400 kg, stored to 4 decimals so pounds convert back exactly)
 - `DELETE /api/bodyweight/:date` -> `{ ok: true }`
 
 ### Assistant (Pip, `server/assistant.js`)
@@ -350,7 +355,7 @@ How it works:
   last 12 turns (1,500 chars each) and a system note with Mel's local time. Tool results are not stored; a later turn sees a system note
   naming the tools and actions behind each earlier reply.
 - Read tools: `food_log`, `daily_totals`, `workouts`, `exercise_history`. Write tools: `log_food` (source `ai`), `log_sets` (reuses that
-  day's latest workout or creates one; lb -> kg rounded to 0.5, miles -> km), `log_body_weight` (refuses a day that already has a value),
+  day's latest workout or creates one; lb -> kg, miles -> km; an unnamed unit means the setting), `log_body_weight` (refuses a day that already has a value),
   `mark_fasted`, `remember`, `forget`. **Pip only adds; it never edits or deletes data** (it points Mel to the screen instead). Implausible
   values come back from the tool as a question for Mel unless `confirmed`. At most 6 model calls per message, and the same write twice in
   one message is refused.

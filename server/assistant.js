@@ -11,6 +11,7 @@
 // unless Mel sends a message or taps the weekly recap card. index.js calls registerAssistantRoutes(route, helpers).
 import { z } from 'zod';
 import { db, getSettings } from './db.js';
+import { UNITS, fromKg, toKg } from '../public/js/units.js';
 import { askModel, AiError, hasCredentials } from './ai.js';
 import { computePrs, e1rm } from './gym.js';
 
@@ -40,7 +41,7 @@ LOGGING (write tools)
 - Dates: default to today. Resolve "yesterday", "last Tuesday" etc. with the dates in <mel_data>. Never log in the future.
 - Meals: take breakfast/lunch/dinner/snack from Mel's words, otherwise from the time of day (before 11:00 breakfast, 11-15 lunch, 15-17 snack, after 17:00 dinner).
 - Food: split a meal into its individual foods and estimate each for the amount eaten (one typical serving when unstated, and say so in quantity). Use standard nutrition values; branded or restaurant items use published figures if known. Count each ingredient once. health_score is 1-10 (10 = whole, nutrient-dense; 1 = ultra-processed, sugary or fried) with a short health_note. If Mel has logged the same food before (favourites below, or search with food_log), reuse those values.
-- Lifts: pass the weight and the unit Mel said (kg or lb) and the distance unit (km or mi); the app converts to kg/km itself (lb to the nearest 0.5 kg). When the tool reports a conversion, mention the kg value in your reply, e.g. "100 lb = 45.5 kg". "3 sets of 10" is one set entry with count 3. Use exact names from the EXERCISE LIBRARY. Only pass new_exercise when Mel clearly names an exercise that is not in the library.
+- Lifts and body weight: pass the number exactly as Mel said it, never converted. Pass "unit" only if Mel named one (kg or lb); without it the app uses Mel's own setting (see Units in <mel_data>, where gym weights and body weight can differ). Pass the distance unit (km or mi). The app converts and reports it: when the tool reports a conversion, mention it in your reply. "3 sets of 10" is one set entry with count 3. Use exact names from the EXERCISE LIBRARY. Only pass new_exercise when Mel clearly names an exercise that is not in the library.
 - Ask one short question INSTEAD of logging when something essential is unclear: which exercise (the tool says there is no match or several), missing reps or weight, which day, or a number that looks implausible (a 1000 kg bench, a 9000 kcal sandwich). Do not ask about things you can reasonably estimate, such as portion sizes. If a tool rejects a value as implausible, ask Mel; pass confirmed: true only after Mel confirms it.
 - You can only ADD entries. You cannot edit or delete anything already logged, and you must say so if asked: food is edited or deleted by tapping the entry on the Food tab; sets and workouts on the Gym tab; body weight on the Gym tab. Something you just logged can be removed with Undo on its receipt.
 - Never say something was logged unless the tool returned success for it.
@@ -136,7 +137,13 @@ const toSqlTs = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
 const local = (ms, tz) => new Date(ms - tz * 60000).toISOString();
 const isDay = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`))
   && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
-const fmtKg = (n) => `${r1(n)} kg`;
+// Weights are stored in kg; Pip reads and writes them in Mel's chosen units (gym and body weight separately).
+const gymUnit = () => getSettings().weight_unit;
+const bodyUnit = () => getSettings().body_unit;
+const inGym = (kg) => r1(fromKg(kg, gymUnit()));
+const inBody = (kg) => r1(fromKg(kg, bodyUnit()));
+const fmtGym = (kg) => `${inGym(kg)} ${gymUnit()}`;
+const fmtBody = (kg) => `${inBody(kg)} ${bodyUnit()}`;
 
 function tx(fn) {
   db.exec('BEGIN');
@@ -198,9 +205,9 @@ function setsText(sets) {
   const warm = sets.length - work.length;
   const one = (s) => {
     const p = [];
-    if (s.weight != null && s.reps != null) p.push(s.weight > 0 ? `${r1(s.weight)}kg x${s.reps}` : `BW x${s.reps}`);
+    if (s.weight != null && s.reps != null) p.push(s.weight > 0 ? `${inGym(s.weight)}${gymUnit()} x${s.reps}` : `BW x${s.reps}`);
     else if (s.reps != null) p.push(`x${s.reps}`);
-    else if (s.weight != null) p.push(`${r1(s.weight)}kg`);
+    else if (s.weight != null) p.push(`${inGym(s.weight)}${gymUnit()}`);
     if (s.distance != null) p.push(`${r1(s.distance)}km`);
     if (s.minutes != null) p.push(`${r1(s.minutes)}min`);
     return p.join(' ') || '?';
@@ -357,11 +364,11 @@ function detect(today, tz) {
     if (span < 21) continue;
     if (lastMax <= prevMax) {
       lifts.push({ kind: 'stalled', x: [`stalled:${x.id}`, true, 20 + ss.length,
-        `${x.name} looks stalled: best estimated 1RM in the last 3 sessions is ${r1(lastMax)} kg vs ${r1(prevMax)} kg before (${ss.length} sessions since ${ss[0].date}).`,
+        `${x.name} looks stalled: best estimated 1RM in the last 3 sessions is ${fmtGym(lastMax)} vs ${fmtGym(prevMax)} before (${ss.length} sessions since ${ss[0].date}).`,
         { label: `Is my ${x.name.toLowerCase()} stuck?`, emoji: '🧱' }] });
     } else if (lastMax >= prevMax * 1.05) {
       lifts.push({ kind: 'rising', gain: lastMax / prevMax - 1, x: [`rising:${x.id}`, true, Math.min(25, 10 + (lastMax / prevMax - 1) * 100),
-        `${x.name} is climbing: estimated 1RM ${r1(lastMax)} kg in the last 3 sessions vs ${r1(prevMax)} kg before (${pct(lastMax / prevMax - 1)}, since ${ss[0].date}).`,
+        `${x.name} is climbing: estimated 1RM ${fmtGym(lastMax)} in the last 3 sessions vs ${fmtGym(prevMax)} before (${pct(lastMax / prevMax - 1)}, since ${ss[0].date}).`,
         { label: `How's my ${x.name.toLowerCase()} going?`, emoji: '📈' }] });
     }
   }
@@ -377,7 +384,7 @@ function detect(today, tz) {
     const intake = days.length >= 7 ? ` Average intake over those ${days.length} logged days: ${k(avgOf(days, 'cal'))} kcal (goal ${goalCal}).` : '';
     const ch = b.kg - a.kg;
     add('weight', Math.abs(ch) >= 0.5, Math.abs(ch) * 20,
-      `Body weight ${ch >= 0 ? 'up' : 'down'} ${r1(Math.abs(ch))} kg from ${r1(a.kg)} (${a.date}) to ${r1(b.kg)} kg (${b.date}).${intake}`,
+      `Body weight ${ch >= 0 ? 'up' : 'down'} ${fmtBody(Math.abs(ch))} from ${inBody(a.kg)} (${a.date}) to ${fmtBody(b.kg)} (${b.date}).${intake}`,
       { label: 'Is my weight moving?', emoji: '⚖️' });
   }
 
@@ -449,7 +456,7 @@ function buildDigest(today, tz) {
   const L = [];
   const ws = mondayOf(today);
   L.push(`TODAY: ${dow(today)} ${today}. Weeks start on Monday (this week started ${ws}).`);
-  L.push(`GOALS: ${goal.cal} kcal, protein ${goal.p} g, carbs ${goal.c} g, fat ${goal.f} g per day; ${weekly} gym workouts per week. Units: kg, km, kcal, grams.`);
+  L.push(`GOALS: ${goal.cal} kcal, protein ${goal.p} g, carbs ${goal.c} g, fat ${goal.f} g per day; ${weekly} gym workouts per week. Units: gym weights ${s.weight_unit}, body weight ${s.body_unit}, km, kcal, food in grams.`);
 
   // Today in detail
   const todays = db.prepare('SELECT meal, name, quantity, calories, protein, carbs, fat FROM food_entries WHERE date = ? ORDER BY id').all(today);
@@ -502,7 +509,7 @@ function buildDigest(today, tz) {
     if (!days.length && !wk.length) { L.push(`${a}${label}: nothing logged`); continue; }
     const hits = days.filter((d) => goal.p > 0 && d.p >= goal.p).length;
     const food = days.length ? `${days.length - fasts} days logged + ${fasts} fasted; avg over those ${days.length} days ${k(avgOf(days, 'cal'))} kcal, protein ${r0(avgOf(days, 'p'))} g; protein goal hit ${hits}d` : 'no food logged';
-    const gym = `workouts ${wk.length}/${weekly}, ${wk.reduce((x, w) => x + w.sets, 0)} sets, ${k(wk.reduce((x, w) => x + w.volume, 0))} kg volume`;
+    const gym = `workouts ${wk.length}/${weekly}, ${wk.reduce((x, w) => x + w.sets, 0)} sets, ${k(fromKg(wk.reduce((x, w) => x + w.volume, 0), s.weight_unit))} ${s.weight_unit} volume`;
     L.push(`${a}${label}: ${food}; ${gym}`);
   }
   // Leading empty weeks collapse into one line.
@@ -527,7 +534,7 @@ function buildDigest(today, tz) {
         L.push(`- ${clean(x.name, 40)} [${x.muscle || 'Other'}]: ${ss.length} sessions, last ${last.date}${last.dist ? ` ${r1(last.dist)} km` : ''}${last.min ? ` ${r1(last.min)} min` : ''}; longest ${r1(bestD)} km / ${r1(bestM)} min`);
       } else if (last.e1rm > 0) {
         const best = ss.reduce((m, q) => (q.e1rm > m.e1rm ? q : m), ss[0]);
-        L.push(`- ${clean(x.name, 40)} [${x.muscle || 'Other'}]: ${ss.length} sessions, last ${last.date} top ${r1(last.top)}kg x${last.topReps} (e1RM ${r1(last.e1rm)}); best e1RM ${r1(best.e1rm)} on ${best.date}; first in window ${first.date} e1RM ${r1(first.e1rm)}`);
+        L.push(`- ${clean(x.name, 40)} [${x.muscle || 'Other'}]: ${ss.length} sessions, last ${last.date} top ${inGym(last.top)}${s.weight_unit} x${last.topReps} (e1RM ${inGym(last.e1rm)}); best e1RM ${inGym(best.e1rm)} on ${best.date}; first in window ${first.date} e1RM ${inGym(first.e1rm)}`);
       } else {
         L.push(`- ${clean(x.name, 40)} [${x.muscle || 'Other'}]: ${ss.length} sessions, last ${last.date}, best ${Math.max(...ss.map((q) => q.reps))} reps (bodyweight)`);
       }
@@ -564,7 +571,7 @@ function buildDigest(today, tz) {
 
   // Body weight
   const bw = db.prepare('SELECT date, kg FROM body_weight ORDER BY date DESC LIMIT 10').all();
-  L.push('', bw.length ? `BODY WEIGHT (kg, newest first): ${bw.map((b) => `${b.date} ${r1(b.kg)}`).join(', ')}.` : 'BODY WEIGHT: none logged.');
+  L.push('', bw.length ? `BODY WEIGHT (${s.body_unit}, newest first): ${bw.map((b) => `${b.date} ${inBody(b.kg)}`).join(', ')}.` : 'BODY WEIGHT: none logged.');
 
   // Favourite foods
   const favs = db.prepare(
@@ -700,7 +707,7 @@ const TOOLS = {
             e.sets.push(x);
           }
           const dur = w.finished_at ? Math.round((tsMs(w.finished_at) - tsMs(w.started_at)) / 60000) : null;
-          return { date: w.date, dow: dow(w.date), name: clean(w.name, 30), minutes: dur, working_sets: w.sets, volume_kg: r0(w.volume), exercises: byEx.map((e) => ({ name: e.name, muscle: e.muscle, sets: setsText(e.sets) })) };
+          return { date: w.date, dow: dow(w.date), name: clean(w.name, 30), minutes: dur, working_sets: w.sets, [`volume_${gymUnit()}`]: r0(fromKg(w.volume, gymUnit())), exercises: byEx.map((e) => ({ name: e.name, muscle: e.muscle, sets: setsText(e.sets) })) };
         }),
       };
     },
@@ -725,7 +732,8 @@ const TOOLS = {
       ).get(ex.id);
       return {
         exercise: { name: ex.name, muscle: ex.muscle, kind: ex.kind },
-        all_time: { ...plain(totals), best_e1rm: totals.best_e1rm == null ? null : r1(totals.best_e1rm) },
+        weight_unit: gymUnit(),
+        all_time: { ...plain(totals), heaviest: totals.heaviest == null ? null : inGym(totals.heaviest), best_e1rm: totals.best_e1rm == null ? null : inGym(totals.best_e1rm) },
         sessions: ws.map((w) => {
           const ss = stmt.all(w.id, ex.id);
           const prs = ss.filter((x) => bySet.has(x.id)).map((x) => `${setsText([x])} (${bySet.get(x.id).join('+')})`);
@@ -776,7 +784,7 @@ const TOOLS = {
       date: Day,
       exercise: z.string().describe('Exact library name if possible'),
       sets: z.array(SetIn),
-      unit: z.enum(['kg', 'lb']).describe('Unit Mel used for weight'),
+      unit: z.enum(UNITS).optional().describe('Only if Mel named a unit for the weight; omit to use the gym setting'),
       distance_unit: z.enum(['km', 'mi']).optional(),
       new_exercise: z.object({ muscle: z.string(), kind: z.enum(['strength', 'cardio']) }).optional()
         .describe('Only when Mel clearly means an exercise that is not in the library: creates it'),
@@ -804,17 +812,17 @@ const TOOLS = {
       try {
         // Sets, converted to kg / km
         const conv = [];
-        const toKg = (w) => (input.unit === 'lb' ? Math.round(w * 0.45359237 * 2) / 2 : r1(w));
+        const unit = input.unit || gymUnit();
         const toKm = (d) => (input.distance_unit === 'mi' ? Math.round(d * 1.609344 * 100) / 100 : Math.round(d * 100) / 100);
         const rows = [];
         for (const s of input.sets) {
           const n = s.count == null ? 1 : s.count;
           if (!Number.isInteger(n) || n < 1 || n > 20) throw new ToolError('count must be 1 to 20.');
-          const weight = s.weight == null ? null : toKg(s.weight);
+          const weight = s.weight == null ? null : toKg(s.weight, unit);
           const distance = s.distance == null ? null : toKm(s.distance);
-          if (s.weight != null && input.unit === 'lb') conv.push(`${s.weight} lb = ${weight} kg`);
+          if (s.weight != null && unit !== gymUnit()) conv.push(`${s.weight} ${unit} = ${fmtGym(weight)}`);
           if (s.distance != null && input.distance_unit === 'mi') conv.push(`${s.distance} mi = ${distance} km`);
-          if (weight != null && (weight < 0 || weight > 500)) throw new ToolError(`${weight} kg is impossible. Ask Mel what was meant.`);
+          if (weight != null && (weight < 0 || weight > 500)) throw new ToolError(`${fmtGym(weight)} is impossible. Ask Mel what was meant.`);
           if (s.reps != null && (s.reps < 0 || s.reps > 300)) throw new ToolError(`${s.reps} reps is impossible. Ask Mel what was meant.`);
           if (!input.confirmed && ((weight || 0) > 300 || (s.reps || 0) > 60 || (distance || 0) > 60 || (s.minutes || 0) > 300)) {
             throw new ToolError('One of those numbers looks implausible. Ask Mel to confirm before logging.');
@@ -873,21 +881,22 @@ const TOOLS = {
   },
   log_body_weight: {
     description: 'WRITE: add Mel\'s body weight for a day (one value per day).',
-    schema: z.object({ date: Day, weight: z.number(), unit: z.enum(['kg', 'lb']), confirmed: z.boolean().optional() }),
+    schema: z.object({ date: Day, weight: z.number(), unit: z.enum(UNITS).optional().describe('Only if Mel named a unit; omit to use the body weight setting'), confirmed: z.boolean().optional() }),
     run(input, ctx) {
       const date = checkDay(input.date, ctx);
-      const kg = input.unit === 'lb' ? r1(input.weight * 0.45359237) : r1(input.weight);
-      if (kg < 20 || kg > 400) throw new ToolError(`${kg} kg is outside 20-400 kg. Ask Mel what was meant.`);
+      const unit = input.unit || bodyUnit();
+      const kg = toKg(input.weight, unit);
+      if (kg < 20 || kg > 400) throw new ToolError(`${fmtBody(kg)} is outside 20-400 kg. Ask Mel what was meant.`);
       const have = db.prepare('SELECT kg FROM body_weight WHERE date = ?').get(date);
-      if (have) throw new ToolError(`${date} already has ${r1(have.kg)} kg. You cannot change it: Mel can edit it on the Gym tab (Body weight).`);
+      if (have) throw new ToolError(`${date} already has ${fmtBody(have.kg)}. You cannot change it: Mel can edit it on the Gym tab (Body weight).`);
       const prev = db.prepare('SELECT date, kg FROM body_weight WHERE date < ? ORDER BY date DESC LIMIT 1').get(date);
       if (prev && !input.confirmed && Math.abs(prev.kg - kg) > 5 && dayDiff(prev.date, date) <= 14) {
-        throw new ToolError(`${kg} kg is a big jump from ${r1(prev.kg)} kg on ${prev.date}. Ask Mel to confirm.`);
+        throw new ToolError(`${fmtBody(kg)} is a big jump from ${fmtBody(prev.kg)} on ${prev.date}. Ask Mel to confirm.`);
       }
       db.prepare('INSERT INTO body_weight (date, kg) VALUES (?, ?)').run(date, kg);
-      const summary = `Logged body weight ${fmtKg(kg)} - ${whenLabel(date, ctx)}`;
+      const summary = `Logged body weight ${fmtBody(kg)} - ${whenLabel(date, ctx)}`;
       record(ctx, 'weight', summary, { date, kg });
-      return { ok: true, logged: summary, ...(input.unit === 'lb' ? { converted: `${input.weight} lb = ${kg} kg`, say_conversion: true } : {}), ...(prev ? { previous: `${r1(prev.kg)} kg on ${prev.date}` } : {}) };
+      return { ok: true, logged: summary, ...(unit !== bodyUnit() ? { converted: `${input.weight} ${unit} = ${fmtBody(kg)}`, say_conversion: true } : {}), ...(prev ? { previous: `${fmtBody(prev.kg)} on ${prev.date}` } : {}) };
     },
   },
   mark_fasted: {
@@ -943,7 +952,7 @@ function receiptSets(rows) {
   const work = rows.filter((r) => !r.warmup);
   const warm = rows.length - work.length;
   const one = (r) => {
-    if (r.reps != null) return r.weight ? `${r.reps} @ ${fmtKg(r.weight)}` : `${r.reps} reps`;
+    if (r.reps != null) return r.weight ? `${r.reps} @ ${fmtGym(r.weight)}` : `${r.reps} reps`;
     return [r.distance != null ? `${r.distance} km` : '', r.minutes != null ? `${r1(r.minutes)} min` : ''].filter(Boolean).join(' in ');
   };
   const groups = [];
@@ -1238,15 +1247,15 @@ function weekFacts(ws) {
     L.push(`Most logged foods: ${top.map((t) => `${clean(t.name, 40)} (${t.n}x)`).join(', ')}.`);
   }
   const sets = setsOf(cur.wk.map((w) => w.id));
-  L.push(`Training: ${cur.wk.length} of ${weekly} workouts, ${cur.wk.reduce((a, w) => a + w.sets, 0)} working sets, ${k(cur.wk.reduce((a, w) => a + w.volume, 0))} kg volume${cur.wk.length ? ` (${cur.wk.map((w) => `${dow(w.date)} "${clean(w.name, 30)}"`).join(', ')})` : ''}.`);
+  L.push(`Training: ${cur.wk.length} of ${weekly} workouts, ${cur.wk.reduce((a, w) => a + w.sets, 0)} working sets, ${k(fromKg(cur.wk.reduce((a, w) => a + w.volume, 0), s.weight_unit))} ${s.weight_unit} volume${cur.wk.length ? ` (${cur.wk.map((w) => `${dow(w.date)} "${clean(w.name, 30)}"`).join(', ')})` : ''}.`);
   const muscles = [...new Set(sets.filter((x) => !x.warmup && x.muscle).map((x) => x.muscle))];
   if (muscles.length) L.push(`Muscle groups trained: ${muscles.join(', ')}.`);
   const { bySet } = computePrs();
   const prs = sets.filter((x) => bySet.has(x.id));
   if (prs.length) L.push(`Personal records: ${prs.map((x) => `${clean(x.name, 40)} ${setsText([x])}`).join('; ')}.`);
   const bw = db.prepare('SELECT date, kg FROM body_weight WHERE date >= ? AND date <= ? ORDER BY date').all(addDays(ws, -7), we);
-  if (bw.length) L.push(`Body weight (the week before is included for context): ${bw.map((b) => `${dow(b.date)} ${b.date} ${r1(b.kg)} kg`).join(', ')}.`);
-  L.push(`Week before: food ${foodLine(prev)}; ${prev.wk.length} workouts, ${prev.wk.reduce((a, w) => a + w.sets, 0)} sets, ${k(prev.wk.reduce((a, w) => a + w.volume, 0))} kg volume.`);
+  if (bw.length) L.push(`Body weight (the week before is included for context): ${bw.map((b) => `${dow(b.date)} ${b.date} ${fmtBody(b.kg)}`).join(', ')}.`);
+  L.push(`Week before: food ${foodLine(prev)}; ${prev.wk.length} workouts, ${prev.wk.reduce((a, w) => a + w.sets, 0)} sets, ${k(fromKg(prev.wk.reduce((a, w) => a + w.volume, 0), s.weight_unit))} ${s.weight_unit} volume.`);
   return L.join('\n');
 }
 

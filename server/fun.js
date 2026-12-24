@@ -5,6 +5,7 @@
 // phone's time-zone offset, the level last shown, and client-reported marks/counters.
 // No AI anywhere. index.js calls registerFunRoutes(route, helpers). Client: public/js/fun/.
 import { db, getSettings } from './db.js';
+import { fromKg } from '../public/js/units.js';
 import { computePrs } from './gym.js';
 import { notifyBadges } from './notify.js';
 
@@ -71,6 +72,7 @@ function buildCtx(today, tz) {
   const s = getSettings();
   const g = { cal: Number(s.goal_calories) || 0, p: Number(s.goal_protein) || 0, c: Number(s.goal_carbs) || 0, f: Number(s.goal_fat) || 0 };
   const weeklyGoal = Math.max(1, Math.round(s.weekly_goal || 4));
+  const unit = s.weight_unit; // gym unit; the weights themselves stay in kg
 
   const foods = db.prepare(
     'SELECT date, meal, name, calories, protein, carbs, fat, fiber, health_score, source, created_at, photo FROM food_entries ORDER BY date, id',
@@ -152,7 +154,7 @@ function buildCtx(today, tz) {
   const firstDate = [dayList[0]?.date, workouts[0]?.date, bw[0]?.date, [...fasted].sort()[0]].filter(Boolean).sort()[0] || null;
 
   return {
-    today, tz, g, weeklyGoal, weekStart, foods, days, dayList, fasted, nameCount, mealName, nightLogs, cookies, lucky,
+    today, tz, g, unit, weeklyGoal, weekStart, foods, days, dayList, fasted, nameCount, mealName, nightLogs, cookies, lucky,
     proteinHit, onTarget, macroPerfect, workouts, bySet, perWeek, goalWeeks, muscleWeeks, distinctExercises, bw, counts, firstDate,
   };
 }
@@ -246,9 +248,11 @@ const BADGES = [
   { id: 'goal_chain', cat: 'gym', art: '🔗', name: 'Chain Reaction', tiers: [2, 4, 8, 16], unit: 'weeks', hint: 'Meet your weekly goal {n} weeks in a row.',
     flavour: 'Weeks, not days. Rest days are part of the plan, not a crime scene.', value: (c) => bestGoalRun(c) },
   { id: 'tonnage', cat: 'gym', art: '🐘', name: 'Elephant Juggler', tiers: [10000, 100000, 500000, 1000000], unit: 'kg', hint: 'Lift {n} in total.',
-    flavour: 'Cumulatively, you have tossed around a small herd. They seem fine.', value: (c) => c.workouts.reduce((a, w) => a + w.volume, 0) },
+    flavour: 'Cumulatively, you have tossed around a small herd. They seem fine.', value: (c) => fromKg(c.workouts.reduce((a, w) => a + w.volume, 0), c.unit),
+    lb: { tiers: [20000, 200000, 1000000, 2000000] } },
   { id: 'big_session', cat: 'gym', art: '🚚', name: 'Moving Day', tiers: [5000, 10000, 20000], unit: 'kg', hint: 'Lift {n} in one workout.',
-    flavour: 'Moved more weight in an hour than most removal vans do before lunch.', value: (c) => Math.max(0, ...c.workouts.map((w) => w.volume)) },
+    flavour: 'Moved more weight in an hour than most removal vans do before lunch.', value: (c) => fromKg(Math.max(0, ...c.workouts.map((w) => w.volume)), c.unit),
+    lb: { tiers: [10000, 20000, 45000] } },
   { id: 'distance', cat: 'gym', art: '🏃', name: 'Road Runner', tiers: [10, 50, 200, 1000], unit: 'km', hint: 'Cover {n} of cardio in total.',
     flavour: 'Meep meep. The coyote has given up and taken up knitting.', value: (c) => c.workouts.reduce((a, w) => a + w.distance, 0) },
   { id: 'long_haul', cat: 'gym', art: '⏳', name: 'Marathon Session', tiers: [1], hint: 'Train for 90 minutes or more in one go.',
@@ -274,7 +278,8 @@ const BADGES = [
   { id: 'gravity', cat: 'gym', art: '🤸', name: 'Gravity Hater', tiers: [100, 500, 2000], unit: 'reps', hint: 'Do {n} bodyweight reps in total.',
     flavour: 'Isaac Newton has been informed. He is very disappointed in you.', value: (c) => c.workouts.reduce((a, w) => a + w.bw_reps, 0) },
   { id: 'plate_club', cat: 'gym', art: '🔩', name: 'Plate Club', tiers: [60, 100, 140, 180], tierNames: ['1 plate', '2 plates', '3 plates', '4 plates'], unit: 'kg',
-    hint: 'Lift {n} on any working set.', flavour: 'Twenty-kilo plates are just heavy frisbees that refuse to fly.', value: (c) => Math.max(0, ...c.workouts.map((w) => w.top_weight)) },
+    hint: 'Lift {n} on any working set.', flavour: 'Twenty-kilo plates are just heavy frisbees that refuse to fly.', value: (c) => fromKg(Math.max(0, ...c.workouts.map((w) => w.top_weight)), c.unit),
+    lb: { tiers: [135, 225, 315, 405], flavour: 'Forty-five pound plates are just heavy frisbees that refuse to fly.' } },
   { id: 'leg_day', cat: 'gym', art: '🦵', name: 'Never Skips Leg Day', tiers: [10, 50, 100], unit: 'workouts', hint: 'Train legs in {n} workouts.',
     flavour: 'Stairs fear you. Chicken-leg memes no longer apply.', value: (c) => c.workouts.filter((w) => w.legs).length },
 
@@ -315,7 +320,7 @@ const BADGES = [
     flavour: 'Ten cookies logged. C is for cookie, and that is good enough for us.', value: (c) => (c.cookies >= 10 ? 1 : 0) },
   { id: 'palindrome', cat: 'secret', secret: true, art: '🔢', name: 'Palindrome', tiers: [1], riddle: 'Read it forwards. Read it backwards.',
     flavour: 'A workout volume that reads the same both ways. Was it a car or a cat I saw? It was a squat.',
-    value: (c) => c.workouts.filter((w) => { const v = String(Math.round(w.volume)); return v.length >= 4 && v === [...v].reverse().join(''); }).length },
+    value: (c) => c.workouts.filter((w) => { const v = String(Math.round(fromKg(w.volume, c.unit))); return v.length >= 4 && v === [...v].reverse().join(''); }).length },
   { id: 'vampire', cat: 'secret', secret: true, art: '🧛', name: 'Vampire Hours', tiers: [1], riddle: 'The iron is coldest at the darkest hour.',
     flavour: 'A workout started between 11 p.m. and 4 a.m. Do you even own a coffin?', value: (c) => c.workouts.filter((w) => w.hour != null && (w.hour >= 23 || w.hour < 4)).length },
   { id: 'fasted_pr', cat: 'secret', secret: true, art: '🔥', name: 'Fasted & Furious', tiers: [1], riddle: 'Empty tank. Full send.',
@@ -351,7 +356,7 @@ function evaluate(ctx) {
     if (tier) out.set(b.id, tier);
   };
   ctx._values = {};
-  for (const b of BADGES) if (b.id !== 'collector') run(b);
+  for (const b of BADGES) if (b.id !== 'collector') run(inUnit(b, ctx.unit));
   const stored = new Set(db.prepare('SELECT DISTINCT badge FROM fun_badges').all().map((r) => r.badge));
   ctx._badgeCount = new Set([...stored, ...out.keys()]).size;
   run(BADGE_BY_ID.get('collector'));
@@ -534,7 +539,8 @@ function moments(ctx, after, b) {
 
 /* ---------- client shapes ---------- */
 
-function badgeOut(b, rows, ctx) {
+function badgeOut(def, rows, ctx) {
+  const b = inUnit(def, getSettings().weight_unit);
   const tiers = rows.filter((r) => r.badge === b.id).sort((x, y) => x.tier - y.tier);
   const top = tiers[tiers.length - 1];
   const tier = top?.tier || 0;
@@ -553,9 +559,13 @@ function badgeOut(b, rows, ctx) {
     progress: hidden || !ctx ? null : { value: Math.round((ctx._values[b.id] || 0) * 10) / 10, next, unit: b.unit || null },
   };
 }
+/** A badge as it reads for someone lifting in `unit` (weight badges have their own pound ladders). */
+const inUnit = (b, unit) => (unit === 'lb' && b.lb ? { ...b, ...b.lb, unit: 'lb' } : b);
+
 function fmtThreshold(n, unit) {
   if (unit === 'kg' && n >= 1000) return `${(n / 1000).toLocaleString('en-US')} t`;
   if (unit === 'kg') return `${n} kg`;
+  if (unit === 'lb') return `${n.toLocaleString('en-US')} lb`;
   if (unit === 'km') return `${n} km`;
   return n.toLocaleString('en-US');
 }

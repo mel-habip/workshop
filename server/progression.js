@@ -2,7 +2,11 @@
 // Pure functions with no database access, so they can be unit-tested with made-up histories.
 // gym.js feeds them; gym-ai.js reuses the result (plateaus) in the coach digest.
 /*
+  UNITS: sessions, plan and fill are always kg. With unit 'lb' the strength rules run on pounds (steps of 10 lb
+  for big lower-body lifts at 90 lb+, otherwise 5 lb, 2.5 lb under 25 lb) and the text is in pounds.
+
   INPUT
+    unit      'kg' (default) | 'lb': the unit Mel lifts in
     kind      'strength' | 'cardio'
     name      exercise name (picks the weight step: big lower-body lifts jump 5 kg)
     sessions  earlier sessions of this exercise, oldest first: [{ date, sets: [{ weight, reps, minutes, distance, warmup }] }]
@@ -44,6 +48,8 @@
                 activities add 10% time (at least +1 min).
 */
 
+import { fromKg, toKg } from '../public/js/units.js';
+
 const GAP_EASE = 21;
 const GAP_LONG = 42;
 const PLATEAU_MIN = 4; // sessions needed before a plateau can be called
@@ -61,8 +67,11 @@ const fmt = (n) => String(Math.round(n * 100) / 100);
 const sum = (a) => a.reduce((x, y) => x + y, 0);
 const max = (a) => (a.length ? Math.max(...a) : 0);
 
-export function weightStep(name, weight, previousTops = []) {
-  let step = BIG_LOWER.test(name) && !NOT_BIG.test(name) && weight >= 40 ? 5 : weight < 10 ? 1 : weight < 25 ? 2 : 2.5;
+export function weightStep(name, weight, previousTops = [], unit = 'kg') {
+  const big = BIG_LOWER.test(name) && !NOT_BIG.test(name);
+  let step = unit === 'lb'
+    ? (big && weight >= 90 ? 10 : weight < 25 ? 2.5 : 5)
+    : big && weight >= 40 ? 5 : weight < 10 ? 1 : weight < 25 ? 2 : 2.5;
   // Mel's own most recent increase, if it was smaller (e.g. 1.25 kg micro plates).
   for (let i = previousTops.length - 1; i > 0; i--) {
     const d = Math.round((previousTops[i] - previousTops[i - 1]) * 100) / 100;
@@ -74,13 +83,16 @@ export function weightStep(name, weight, previousTops = []) {
   return step;
 }
 
-export function suggestProgression({ kind, name = '', sessions = [], today, plan = null }) {
+export function suggestProgression({ kind, name = '', sessions = [], today, plan = null, unit = 'kg' }) {
+  const shown = (x) => (unit === 'lb' && x.weight != null ? { ...x, weight: fromKg(x.weight, unit) } : x);
   const hist = sessions
-    .map((s) => ({ date: s.date, sets: (s.sets || []).filter((x) => !x.warmup) }))
+    .map((s) => ({ date: s.date, sets: (s.sets || []).filter((x) => !x.warmup).map(shown) }))
     .filter((s) => s.sets.some((x) => (kind === 'cardio' ? (x.minutes > 0 || x.distance > 0) : x.reps > 0)));
   if (!hist.length) return null;
   const gap = today ? daysBetween(hist[hist.length - 1].date, today) : 0;
-  return kind === 'cardio' ? cardio(hist, gap) : strength(hist, gap, name, plan);
+  if (kind === 'cardio') return cardio(hist, gap);
+  const out = strength(hist, gap, name, plan, unit);
+  return { ...out, fill: { ...out.fill, weight: toKg(out.fill.weight, unit) } };
 }
 
 /* ---------- strength ---------- */
@@ -99,7 +111,7 @@ function strengthStats(s) {
   };
 }
 
-function strength(hist, gap, name, plan) {
+function strength(hist, gap, name, plan, unit) {
   const st = hist.map(strengthStats);
   const last = st[st.length - 1];
   const prev = st.length > 1 ? st[st.length - 2] : null;
@@ -109,8 +121,9 @@ function strength(hist, gap, name, plan) {
   const hit = (s) => s.reps.length > 0 && s.reps.every((r) => r >= target(s));
   const T = target(last);
   const bw = last.top === 0;
-  const step = bw ? 0 : weightStep(name, last.top, st.map((s) => s.top));
-  const inc = Math.min(step, 2.5);
+  const step = bw ? 0 : weightStep(name, last.top, st.map((s) => s.top), unit);
+  const plates = unit === 'lb' ? 5 : 2.5; // reduced weights round to this at most
+  const inc = Math.min(step, plates);
   const n = last.reps.length;
   const repsList = (s) => s.reps.join(',');
 
@@ -131,7 +144,8 @@ function strength(hist, gap, name, plan) {
     if (bw) {
       return { type: 'up', text: `Try ${T + 1} reps a set · hit ${n}×${T} twice`, fill: { weight: null, reps: T + 1 } };
     }
-    const w = roundTo(last.top + step, 0.01);
+    // A weight first logged in the other unit (e.g. 154.32 lb) is rounded to something loadable.
+    const w = roundTo(last.top + step, Number.isInteger(last.top * 4) ? 0.01 : plates / 2);
     return { type: 'up', text: `Try ${fmt(w)} × ${T} · hit ${n}×${T} @ ${fmt(last.top)} twice`, fill: { weight: w, reps: T } };
   }
 

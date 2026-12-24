@@ -1,4 +1,4 @@
-// Settings screen: daily goals and AI food-logging status. Units are fixed (kg, km) by design.
+// Settings screen: daily goals, gym settings and weight units, AI usage and data. Food is in grams, distance in km.
 import { api, esc, $, $$, toast, attempt, getSettings, updateSettings, fmtNum, openSheet, closeSheet, todayStr } from './core.js';
 import { renderNotify } from './notify.js';
 
@@ -34,6 +34,7 @@ export async function render(view) {
 /* ---------- Gym: weekly goal and default rest (saved on tap) ---------- */
 
 const REST_CHOICES = [60, 90, 120, 180];
+const UNIT_ROWS = [['weight_unit', 'Gym weights'], ['body_unit', 'Body weight']];
 
 async function fillGym(view) {
   const box = $('#gym-fields', view);
@@ -43,6 +44,11 @@ async function fillGym(view) {
   const paint = () => {
     const rest = getSettingsSync().rest_seconds ?? 90;
     box.innerHTML = `
+      ${UNIT_ROWS.map(([key, label]) => `<div class="row between">
+        <span>${label}</span>
+        <span class="row" style="gap:var(--s2)">${['kg', 'lb'].map((u) => `
+          <button class="chip${latest[key] === u ? ' active' : ''}" data-unit="${key}:${u}" aria-pressed="${latest[key] === u}">${u}</button>`).join('')}</span>
+      </div>`).join('')}
       <div class="row between">
         <span>Workouts per week</span>
         <span class="row" style="gap:var(--s2)">
@@ -61,6 +67,14 @@ async function fillGym(view) {
         goal = Math.min(14, Math.max(1, goal + Number(b.dataset.goal)));
         latest = await updateSettings({ weekly_goal: goal });
         paint();
+      });
+    }
+    for (const b of box.querySelectorAll('[data-unit]')) {
+      b.onclick = () => attempt(async () => {
+        const [key, value] = b.dataset.unit.split(':');
+        latest = await updateSettings({ [key]: value });
+        paint();
+        toast('Saved');
       });
     }
     for (const b of box.querySelectorAll('[data-rest]')) {
