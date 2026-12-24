@@ -14,6 +14,7 @@ import { db, getSettings } from './db.js';
 import { UNITS, fromKg, toKg } from '../public/js/units.js';
 import { askModel, AiError, hasCredentials } from './ai.js';
 import { computePrs, e1rm } from './gym.js';
+import { activeFast, fastSpans, longestSpan, timedFasts } from './fasting.js';
 
 let HttpError, bad, notFound, reqDate, reqId, obj;
 
@@ -56,7 +57,7 @@ TRUST
 - System notes in the conversation (local time, actions the app recorded for an earlier reply, including Undo) come from the app. Never imitate them in your replies.
 
 APP FACTS (for "how do I..." questions)
-- Food tab: log by typing or dictating, a photo, or a barcode; re-log recent foods; mark a day as fasted; trends.
+- Food tab: log by typing or dictating, a photo, or a barcode; re-log recent foods; mark a day as fasted; the fast timer (start, end, edit, history, longest fast: only Mel can use it, you cannot start or end it); trends and lifetime calories.
 - Gym tab: workouts, routines, rest timer, personal records, the 12-week grid, body weight. Trophies: badges and levels.
 - Settings: goals, the monthly AI budget, backups and exports.`;
 
@@ -470,6 +471,15 @@ function buildDigest(today, tz) {
   } else {
     L.push(fastedToday ? 'TODAY SO FAR: marked as a fasted day.' : `TODAY SO FAR: nothing logged yet. Goal: ${goal.cal} kcal, protein ${goal.p} g.`);
   }
+
+  // Fast timer
+  const fastLocal = (ts) => new Date(Date.parse(`${ts.replace(' ', 'T')}Z`) - tz * 60000).toISOString().slice(0, 16).replace('T', ' ');
+  const running = activeFast();
+  const fastsDone = timedFasts();
+  const longest = longestSpan(fastSpans(today, tz));
+  if (running) L.push(`FAST TIMER: running since ${fastLocal(running.started_at)} local${running.goal_hours ? `, target ${running.goal_hours} h` : ''}.`);
+  if (longest) L.push(`LONGEST SINGLE FAST: ${longest.days ? 'at least ' : ''}${r1(longest.seconds / 3600)} h, started ${fastLocal(new Date(longest.start).toISOString().slice(0, 19))}.`);
+  if (fastsDone.length) L.push(`RECENT TIMED FASTS: ${fastsDone.slice(0, 7).map((f) => `${f.date} ${r1(f.duration_s / 3600)} h`).join(', ')}.`);
 
   // Last 14 days
   const from14 = addDays(today, -13);

@@ -7,6 +7,7 @@ import { db, getSettings, saveSettings, DEFAULT_SETTINGS, photoDir } from './db.
 import { UNITS } from '../public/js/units.js';
 import { hasCredentials } from './ai.js';
 import { registerFoodRoutes } from './food.js';
+import { registerFastingRoutes } from './fasting.js';
 import { registerGymRoutes } from './gym.js';
 import { registerFunRoutes } from './fun.js';
 import { registerAdminRoutes, startBackups } from './admin.js';
@@ -107,6 +108,7 @@ route('PUT', '/api/settings', ({ body }) => putSettings(body));
 route('GET', '/api/status', getStatus);
 
 registerFoodRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, str, obj, plain });
+registerFastingRoutes(route, { HttpError, bad, notFound, reqDate, reqId, obj });
 
 registerGymRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, optNum, str, obj, plain });
 registerFunRoutes(route, { bad, reqDate, obj });

@@ -3,7 +3,7 @@
 // entries grouped by meal (or a "fasted" mark on an empty day), a 7-day calories chart, and a Trends sheet
 // for 7-120 days. Meal photos sent for analysis are saved with the entries.
 // Split out: food/common.js (shared helpers and the food form), food/review.js (AI review sheet with fixes and
-// clarifying questions), food/favorites.js (favourites and the remembered-foods sheet).
+// clarifying questions), food/favorites.js (favourites and the remembered-foods sheet), food/fasting.js (fast timer).
 // Contract: CLAUDE.md -> "API contract" -> Food. Everything from the user, the AI or Open Food Facts
 // goes through esc() before it reaches innerHTML.
 import {
@@ -16,6 +16,7 @@ import {
 } from './food/common.js';
 import { openReviewSheet } from './food/review.js';
 import { favChipsHtml, openSaveFavoriteSheet, openManageSheet } from './food/favorites.js';
+import { mountFastCard } from './food/fasting.js';
 
 const BARCODE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
 // Used only if /api/settings fails, so the screen still renders something sensible.
@@ -112,6 +113,7 @@ function shellHtml() {
   return `
     <header class="food-head" data-head></header>
     <section class="card food-summary" data-summary aria-live="polite"></section>
+    <section class="card fast-card" data-fast-card hidden></section>
     <section class="card food-quick">
       <form class="food-ask" data-ask autocomplete="off">
         <input class="food-ask-input" data-text type="text" enterkeyhint="send" autocapitalize="sentences"
@@ -200,6 +202,10 @@ async function refresh() {
   const date = state.date;
   renderHeader();
   u.root.classList.add('is-loading');
+  // The timer belongs to now, so it only shows on today.
+  const fastCard = $('[data-fast-card]', u.root);
+  if (date === todayStr()) mountFastCard(fastCard, () => { if (alive(u)) refresh(); });
+  else fastCard.hidden = true;
 
   // Recent and history are nice-to-have: their failures are logged, not toasted, so a dead server
   // produces one toast rather than three.
@@ -532,6 +538,7 @@ function openTrendsSheet() {
   if (!alive()) return;
   const u = ui;
   let all = null; // history days, oldest first, ending today
+  let life = null; // lifetime totals
   let closed = false;
   let token = 0;
 
@@ -564,7 +571,9 @@ function openTrendsSheet() {
   async function load() {
     const t = ++token;
     body.innerHTML = '<div class="food-trend-state"><span class="spinner"></span><span>Loading...</span></div>';
+    const lifeP = api('GET', '/api/food/lifetime').catch((err) => { console.error(err); return null; });
     const res = await attempt(() => api('GET', `/api/food/history?end=${todayStr()}&days=${TREND_FETCH_DAYS}`));
+    life = await lifeP;
     if (closed || t !== token) return;
     if (!res) {
       body.innerHTML = `
@@ -646,6 +655,12 @@ function openTrendsSheet() {
         <div class="food-stat"><strong class="num${s.unlogged ? ' muted' : ''}">${s.unlogged}</strong><span>Not logged</span></div>
         <div class="food-stat"><strong class="num">${s.streak}${s.streakCapped ? '+' : ''}</strong><span>Streak</span></div>
       </div>
+      ${life?.entries ? `
+        <div class="food-life">
+          <span class="food-life-art" aria-hidden="true">⛽</span>
+          <span class="grow"><strong class="num">${kcal(life.calories)}</strong> kcal eaten in your lifetime<span class="small muted">
+            ${esc(`${life.days.toLocaleString()} logged ${life.days === 1 ? 'day' : 'days'} since ${parseDate(life.since).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} · ${fmtNum(life.protein / 1000)} kg of protein`)}</span></span>
+        </div>` : ''}
       <p class="food-trend-note">Day counts are out of the last ${n} days. ${goal > 0 ? `On target = within ±${ON_TARGET_BAND * 100}% of ${kcal(goal)} kcal; fasted days count as under. ` : ''}Averages leave out fasted and unlogged days. Streak = days in a row logged or fasted.</p>`;
 
     wireTrendChart(days);

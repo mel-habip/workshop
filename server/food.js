@@ -505,6 +505,15 @@ export function registerFoodRoutes(route, h) {
     return { items: rows.map(plain) };
   }
 
+  /** Everything ever logged, added up (Trends sheet). */
+  function lifetime() {
+    const r = db.prepare(
+      `SELECT COALESCE(SUM(calories), 0) AS calories, COALESCE(SUM(protein), 0) AS protein, COUNT(*) AS entries,
+              COUNT(DISTINCT date) AS days, MIN(date) AS since FROM food_entries`,
+    ).get();
+    return { ...plain(r), calories: Math.round(r.calories), protein: Math.round(r.protein) };
+  }
+
   function foodHistory({ query }) {
     const end = reqDate(query.get('end'), 'end');
     const daysRaw = query.get('days') ?? '7';
@@ -588,6 +597,7 @@ export function registerFoodRoutes(route, h) {
   route('POST', '/api/food', createFood);
   route('GET', '/api/food/recent', recentFood);
   route('GET', '/api/food/history', foodHistory);
+  route('GET', '/api/food/lifetime', lifetime);
   route('GET', '/api/food/barcode/:code', barcode);
   route('PUT', '/api/food/day/:date', putDay);
   route('GET', '/api/food/memory', listMemory);

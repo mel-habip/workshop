@@ -3,13 +3,14 @@
 //
 // Reminder rules (`due`, a pure function):
 //  - Meals: once a day at meals_time. Nothing logged and not marked as fasted, or food logged but no dinner.
-//    A fasted day is never bothered. The "I'm fasting" button on the notification marks the day.
+//    A fasted day is never bothered, nor is a running fast timer (a timer older than 3 days looks forgotten). The "I'm fasting" button on the notification marks the day.
 //  - Gym: at gym_time, only when the weekly goal is still open and the last workout was 3+ days ago; then at
 //    most every 3 days. Rest days are normal.
 //  - Away: app not opened for 3, 7, 14, 28, 42... days. It replaces the other two, so an unused app goes quiet.
 //  - A reminder is sent up to 2 hours late (laptop was off), never later, and not while the app is in use.
 // This is the one place where the server works out the local day itself: the phone sends its time zone name.
 import { db, getSettings } from './db.js';
+import { activeFast } from './fasting.js';
 import { newVapidKeys, sendPush } from './push.js';
 
 db.exec(`
@@ -141,6 +142,11 @@ export function due(now, prefs, facts, sent) {
   return out;
 }
 
+function fastRunning() {
+  const f = activeFast();
+  return Boolean(f) && Date.now() - Date.parse(`${f.started_at.replace(' ', 'T')}Z`) < 72 * 3600 * 1000;
+}
+
 function readFacts(date, tz) {
   const goal = getSettings().weekly_goal;
   const dates = db.prepare(
@@ -154,7 +160,7 @@ function readFacts(date, tz) {
   const food = db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(meal = 'dinner'), 0) AS dinner FROM food_entries WHERE date = ?`).get(date);
   return {
     meals: food.n, dinner: food.dinner > 0,
-    fasted: Boolean(db.prepare('SELECT 1 FROM fasted_days WHERE date = ?').get(date)),
+    fasted: Boolean(db.prepare('SELECT 1 FROM fasted_days WHERE date = ?').get(date)) || fastRunning(),
     goal, done: perWeek.get(week) || 0, streak, lastWorkout: dates.at(-1) ?? null,
     lastOpen: localAt(getState('last_open', Date.now()), tz).date,
     enabled: getState('enabled', date),

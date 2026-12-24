@@ -39,6 +39,16 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS fasted_days (
     date TEXT PRIMARY KEY
   );
+  CREATE TABLE IF NOT EXISTS fasts (
+    id         INTEGER PRIMARY KEY,
+    date       TEXT NOT NULL,              -- local day it started, chosen by the phone
+    started_at TEXT NOT NULL,              -- UTC
+    ended_at   TEXT,                       -- UTC, null while running
+    goal_hours INTEGER,                    -- the target Mel picked, null = none
+    marked     TEXT NOT NULL DEFAULT '[]', -- days this fast added to fasted_days (removed again with it)
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS fasts_one_running ON fasts ((1)) WHERE ended_at IS NULL;
 
   CREATE TABLE IF NOT EXISTS ai_usage (
     id            INTEGER PRIMARY KEY,

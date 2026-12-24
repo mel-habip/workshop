@@ -199,7 +199,7 @@ async function fillAdmin(root) {
 
   const data = `
     <div class="stats">
-      ${stat(fmtNum(d.food_entries, 0), 'food entries')}${stat(fmtNum(d.days_logged, 0), 'days logged')}${stat(fmtNum(d.fasted_days, 0), 'fasted days')}
+      ${stat(fmtNum(d.food_entries, 0), 'food entries')}${stat(fmtNum(d.days_logged, 0), 'days logged')}${stat(fmtNum(d.fasted_days, 0), 'fasted days')}${stat(fmtNum(d.timed_fasts, 0), 'timed fasts')}
       ${stat(fmtNum(d.workouts, 0), 'workouts')}${stat(fmtNum(d.sets, 0), 'sets')}${stat(fmtNum(d.exercises, 0), 'exercises')}
       ${stat(fmtNum(d.routines, 0), 'routines')}${stat(fmtNum(d.body_weight_entries, 0), 'weigh-ins')}${stat(fmtNum(d.photos, 0), 'photos')}
     </div>
@@ -232,7 +232,7 @@ async function fillAdmin(root) {
     </div>
     <label class="check"><input type="checkbox" id="cl-food" checked> Food entries (and their photos)</label>
     <label class="check"><input type="checkbox" id="cl-workouts" checked> Workouts and sets</label>
-    <label class="check"><input type="checkbox" id="cl-fasted"> Fasted-day marks</label>
+    <label class="check"><input type="checkbox" id="cl-fasted"> Fasts (day marks and timed)</label>
     <button class="btn btn-danger btn-block" id="cl-preview">Preview</button>
     <div id="cl-result" class="stack"></div>`;
 
@@ -353,9 +353,9 @@ function wireCleanup(root, refresh) {
     const parts = [];
     if (body.food) parts.push(plural(p.food_entries, 'food entry', 'food entries'));
     if (body.workouts) parts.push(`${plural(p.workouts, 'workout', 'workouts')} (${plural(p.sets, 'set', 'sets')})`);
-    if (body.fasted) parts.push(plural(p.fasted_days, 'fasted-day mark', 'fasted-day marks'));
+    if (body.fasted) parts.push(plural(p.fasted_days, 'fasted-day mark', 'fasted-day marks'), plural(p.timed_fasts, 'timed fast', 'timed fasts'));
     const extra = body.food && p.photos ? ` and ${plural(p.photos, 'photo', 'photos')}` : '';
-    const nothing = !p.food_entries && !p.workouts && !p.fasted_days;
+    const nothing = !p.food_entries && !p.workouts && !p.fasted_days && !p.timed_fasts;
     out.innerHTML = `
       <div class="${nothing ? 'muted small' : 'warnbox'}">${nothing ? 'Nothing in that range.' : `This will delete ${esc(parts.join(' and '))}${esc(extra)}.`}</div>
       ${nothing ? '' : '<button class="btn btn-danger btn-block" id="cl-go">Delete...</button>'}`;

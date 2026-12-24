@@ -39,6 +39,7 @@ A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicate
 server/index.js      HTTP server: static files + JSON API router (the contract below)
 server/food.js       Food API handlers (entries, analysis, food memory, favourites, barcode, history);
                      index.js calls registerFoodRoutes(route, helpers)
+server/fasting.js    Fast timer API, and fastSpans(): stretches without food, from timed fasts and marked days
 server/gym.js        Gym API handlers (exercises, workouts, sets, routines, PRs, overview, body weight);
                      index.js calls registerGymRoutes(route, helpers), which also registers gym-ai.js
 server/gym-ai.js     Gym AI (on tap only): parse spoken/typed sets, Coach review (8-week digest), routine drafts
@@ -63,7 +64,8 @@ public/js/core.js    Shared helpers (api, esc, toast, sheets, dates, settings ca
 public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
-                     fixes, "your usual" tags, clarifying questions), favorites.js (favourites, Quick log manage sheet)
+                     fixes, "your usual" tags, clarifying questions), favorites.js (favourites, Quick log manage sheet),
+                     fasting.js (fast timer card, Fasting sheet, stages and their copy)
 public/js/gym/       Gym screens: home.js, workout.js, exercises.js (library + one exercise), routines.js,
                      rest.js (rest timer bar), charts.js (inline SVG), common.js (formatting, time, picker),
                      voice.js ("Say sets" + past-workout logging with the review sheet), coach.js (Coach sheet).
@@ -134,6 +136,9 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-24: v0.4.0. Gym and body weight units. Checked against a scratch server with a fake model (no API key): settings,
   logging and editing in lb, the unit switch, hints, Say sets parse, routine draft, Pip logging, plate badge, screens at
   360 px. **Not tried:** how the real model handles the changed parse / Pip instructions.
+- 2026-12-24: v0.5.0. Longer badge ladders (up to 10 tiers, 70 badges), lifetime calories (Trends sheet and Trophies), and the fast timer.
+  Checked with `scripts/test-fasting.mjs` and in headless Chromium at 360 px, on demo data and on a database from v0.4.0.
+  **Not tried:** a real phone. There is no notification when a fast reaches its target.
 - Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
   plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
@@ -197,7 +202,7 @@ shown to Mel as-is in a toast, so write it for a person.
 - `GET /api/export/food.csv | workouts.csv | bodyweight.csv | database` -> downloads (CSV is UTF-8 with BOM, CRLF, quoted, text starting with `= + - @` is prefixed with `'`).
   Handlers return `{ __raw: true, headers, body: Buffer }` for non-JSON responses; `index.js` sends them as-is.
 - `POST /api/admin/cleanup/preview` body `{ from, to, food?, workouts?, fasted? }` (dates `YYYY-MM-DD`, inclusive) -> counts
-  `{ food_entries, workouts, sets, fasted_days, photos }`. `POST /api/admin/cleanup` same body plus `confirm: "DELETE"` takes a
+  `{ food_entries, workouts, sets, fasted_days, timed_fasts, photos }`. `POST /api/admin/cleanup` same body plus `confirm: "DELETE"` takes a
   pre-cleanup backup, deletes, removes photo files no longer referenced, returns `{ ok, backup, deleted }`.
 
 ### Food
@@ -227,6 +232,7 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
 - `GET /api/food/history?end=YYYY-MM-DD&days=7` -> `{ days: [{ date, entries, fasted, calories, protein, carbs, fat }] }` oldest first,
   zero-filled, `days` up to 366. `entries` is the number of entries that day. A day with `entries: 0` and `fasted: false` was
   simply not logged and must be left out of averages; a fasted day counts as a real 0 kcal day.
+- `GET /api/food/lifetime` -> `{ calories, protein, entries, days, since }` everything ever logged, added up (`since` = first date or null).
 - `GET /api/food/barcode/:code` -> `{ name, brand, serving_g, per100: { calories, protein, carbs, fat, fiber, sugar }, health_score, health_note }`
   or 404 when Open Food Facts has no such product. `serving_g` may be null.
 
@@ -245,6 +251,20 @@ never calls the AI.
 - `POST /api/food/favorites` body `{ name, entry_ids: [id] }` or `{ name, items: [item] }` (1-20 items) -> `favorite` (409 on a duplicate name, case-insensitive)
 - `PATCH /api/food/favorites/:id` body any of `{ name, items }` -> `favorite`; `DELETE /api/food/favorites/:id` -> `{ ok: true }`
 - `POST /api/food/favorites/:id/log` body `{ date, meal }` -> 201 `{ entries: [entry], favorite }` (entries have source `relog`)
+
+### Fasting (`server/fasting.js`)
+A **fast**: `{ id, date, started_at, ended_at, goal_hours, duration_s }` (table `fasts`). `date` is the local day it started, `ended_at` and
+`duration_s` are null while it runs, `goal_hours` is Mel's target (1-72, or null). At most one runs at a time, fasts cannot overlap, 14 days at most.
+Mel asked for this with the Fastic app as inspiration: we use the ideas (timer, target, stages, history) with our own names, copy and look.
+- `GET /api/fasts?today=&tz=` (`tz` = `Date.getTimezoneOffset()`) -> `{ active, fasts: [newest 60], eaten, last_food, stats: { count, longest_s,
+  longest_start, longest_at_least, average_s, total_s, targets_hit } }`. `eaten`: food (15+ kcal) logged 2+ hours after the running fast started; the
+  client offers to end the fast there and never ends it by itself. `average_s` is over the last 10.
+- `POST /api/fasts` body `{ date, started_at, goal_hours?, ended_at?, days? }` -> 201 fast. Without `ended_at` the timer starts (409 if one is running).
+- `PATCH /api/fasts/:id` any of the same keys -> fast. Ending = sending `ended_at`. `DELETE /api/fasts/:id` -> `{ ok: true }`.
+- `days`: the local days completely inside the fast, worked out by the phone. They become fasted days unless food was logged; the marks a fast
+  added (`fasts.marked`) go away with it, marks made by hand stay.
+- The longest fast joins touching or overlapping stretches of timed fasts and marked days (a marked day = 24 hours, so `longest_at_least`).
+- A running fast silences the meal reminder (for 3 days at most, then the timer looks forgotten). Clean-up of fasts deletes finished ones too.
 
 ### Gym
 API weights are kg (see Dates and units), distances km. Progression hints are plain rules (no AI). The AI is used only by `/api/gym/parse`, `POST /api/gym/coach`
@@ -395,12 +415,14 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
 - **Server, `server/fun.js`.** Everything is derived from real data on each request; only what cannot be derived is
   stored. Tables (created at import, additive): `fun_badges(badge, tier, earned_at, seen, quiet)` (one row per earned
   tier) and `fun_state(key, value JSON)` (`init`, `since`, `tz`, `level`, `moments` = celebration keys already shown,
-  `marks`/`counts` = client-reported toy events). 64 badges in `BADGES` (food, fasting, gym, body weight, general, and a
-  set of secret ones with riddles), each with tiers (Bronze..Unobtainium or a custom `ladder`), emoji art and flavour
+  `marks`/`counts` = client-reported toy events). 70 badges in `BADGES` (food, fasting, gym, body weight, general, and a
+  set of secret ones with riddles), each with up to 10 tiers (Bronze..Unobtainium, or its own `tierNames`; colours are `TIER_COLORS` in `celebrate.js`), emoji art and flavour
   text. First run awards everything already earned **quietly** (one "you already had N" card). XP comes from real
   activity plus badge XP; level titles live in `LEVEL_TITLES`. "Rhythm" = 12-week dots for gym (weeks meeting the
-  weekly goal), food (5+ days logged or fasted) and fasting (any fast); runs only count weeks.
-- **API.** `POST /api/fun/check` body `{ today, tz, after: open|food|fast|pr|finish|weight, date?, workout_id? }` ->
+  weekly goal), food (5+ days logged or fasted) and fasting (a fasted day or a timed fast of 16+ h); runs only count weeks.
+- **Changing ladders.** Earned tiers are stored by position: only add tiers at the end of a ladder, never insert, remove or change earlier ones, and give
+  `lb` ladders the same length. "The Long Quiet" (longest fast) stops at 72 hours on purpose: do not reward longer fasts.
+- **API.** `POST /api/fun/check` body `{ today, tz, after: open|food|fast|pr|finish|weight, date?, workout_id?, fast_id? }` ->
   `{ retro, badges, moments, level, quick, marks, counts, since }` (awards new badges; `moments` are one-off celebrations
   such as protein goal hit, weekly goal hit, workout finished, recap of yesterday/last week, level-up; each fires once).
   `GET /api/fun/trophies?today=` -> everything the trophy screen shows. `GET /api/fun/state?today=` -> small summary
@@ -411,7 +433,7 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
   date/season taglines, "useless but true" stats), `whimsy.js` (rare random events, seasonal touches, small toys),
   `trophies.js` (the `#trophies` screen: level orb, rhythm, stats, badge grid, badge sheet), `extras.js` (misc. extras).
 - **Hooks in other screens** are one line each via `fun(event, ...)` exported from `core.js` (lazy-imports the module,
-  never throws): `food.js` (`foodScreen`, `food` after save / log again, `fast`), `gym/workout.js` (`pr` replaces the old
+  never throws): `food.js` (`foodScreen`, `food` after save / log again, `fast`), `food/fasting.js` (`fastEnd`), `gym/workout.js` (`pr` replaces the old
   PR toast, `finish` after the summary opens), `gym/home.js` (`gymScreen` adds the level chip, `weight`), `main.js` (`boot`).
   Entry points to the trophy screen: the small level line at the bottom of Food and the trophy chip in the Gym header.
 - **Calm mode:** `prefers-reduced-motion` or `localStorage['fun.calm'] = '1'` (sets `html.fun-calm`): no confetti or

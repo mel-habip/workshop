@@ -165,6 +165,7 @@ async function overview() {
       food_entries: count('SELECT COUNT(*) AS n FROM food_entries'),
       days_logged: count('SELECT COUNT(DISTINCT date) AS n FROM food_entries'),
       fasted_days: count('SELECT COUNT(*) AS n FROM fasted_days'),
+      timed_fasts: count('SELECT COUNT(*) AS n FROM fasts WHERE ended_at IS NOT NULL'),
       workouts: count('SELECT COUNT(*) AS n FROM workouts'),
       sets: count('SELECT COUNT(*) AS n FROM workout_sets'),
       exercises: count('SELECT COUNT(*) AS n FROM exercises'),
@@ -308,7 +309,7 @@ function range(h, b) {
 }
 
 function previewCounts(from, to, flags) {
-  const out = { food_entries: 0, workouts: 0, sets: 0, fasted_days: 0, photos: 0 };
+  const out = { food_entries: 0, workouts: 0, sets: 0, fasted_days: 0, timed_fasts: 0, photos: 0 };
   if (flags.food) {
     out.food_entries = count('SELECT COUNT(*) AS n FROM food_entries WHERE date >= ? AND date <= ?', from, to);
     // Photos that would be orphaned: referenced only by entries inside the range.
@@ -324,13 +325,16 @@ function previewCounts(from, to, flags) {
       'SELECT COUNT(*) AS n FROM workout_sets WHERE workout_id IN (SELECT id FROM workouts WHERE date >= ? AND date <= ?)', from, to,
     );
   }
-  if (flags.fasted) out.fasted_days = count('SELECT COUNT(*) AS n FROM fasted_days WHERE date >= ? AND date <= ?', from, to);
+  if (flags.fasted) {
+    out.fasted_days = count('SELECT COUNT(*) AS n FROM fasted_days WHERE date >= ? AND date <= ?', from, to);
+    out.timed_fasts = count('SELECT COUNT(*) AS n FROM fasts WHERE ended_at IS NOT NULL AND date >= ? AND date <= ?', from, to);
+  }
   return out;
 }
 
 function flagsOf(o, h) {
   const flags = { food: o.food === true, workouts: o.workouts === true, fasted: o.fasted === true };
-  if (!flags.food && !flags.workouts && !flags.fasted) throw h.bad('Choose what to delete: food entries, workouts, or fasted-day marks.');
+  if (!flags.food && !flags.workouts && !flags.fasted) throw h.bad('Choose what to delete: food entries, workouts, or fasts.');
   return flags;
 }
 
@@ -381,7 +385,10 @@ export function registerAdminRoutes(route, h) {
         db.prepare('DELETE FROM food_entries WHERE date >= ? AND date <= ?').run(from, to);
       }
       if (flags.workouts) db.prepare('DELETE FROM workouts WHERE date >= ? AND date <= ?').run(from, to);
-      if (flags.fasted) db.prepare('DELETE FROM fasted_days WHERE date >= ? AND date <= ?').run(from, to);
+      if (flags.fasted) {
+        db.prepare('DELETE FROM fasted_days WHERE date >= ? AND date <= ?').run(from, to);
+        db.prepare('DELETE FROM fasts WHERE ended_at IS NOT NULL AND date >= ? AND date <= ?').run(from, to);
+      }
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');

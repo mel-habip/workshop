@@ -79,6 +79,24 @@ export const LINES = {
     'Fasted. Somewhere, a buffet felt a sudden chill.',
     'Day off for the cutlery. They have unionised and they thank you.',
   ],
+  fast_done: [
+    '{time} without food. The kitchen has been formally reopened.',
+    '{time}. Your fork has returned from its holiday, tanned and relaxed.',
+    'Timer stopped at {time}. The first bite is going to be cinematic.',
+    '{time} on the clock. The toaster stood by you the whole time.',
+    'And that is {time}. Somewhere, a fridge light flickers with hope.',
+  ],
+  fast_goal: [
+    '{time}, target {goal} h. Called it, did it.',
+    'Target {goal} h, reached: {time}. Suspiciously punctual.',
+    '{goal} h was the plan and {time} was the result. Smooth.',
+    'Target reached at {goal} h, then {time} in total. The kitchen salutes you.',
+  ],
+  fast_best: [
+    '{time}. The old best was {prev}. It has been moved to the museum.',
+    'New longest fast: {time}, up from {prev}. The snack drawer did not see it coming.',
+    '{time}! Previous best: {prev}. Go and enjoy a proper meal.',
+  ],
   recap_target: [
     'Yesterday you landed right on your calorie goal. Sniper energy.',
     'Yesterday: {cal} kcal. Right on target. Robin Hood is jealous.',
@@ -283,6 +301,7 @@ export function facts(t) {
   if (t.calories > 1000) out.push(`You have logged the energy of ${fmt(t.calories / 780)} beef burritos. Not all of them were burritos.`);
   if (t.protein > 100) out.push(`${fmt(t.protein)} g of protein logged. That is about ${fmt(t.protein / 6)} eggs worth. Chickens are nervous.`);
   if (t.entries > 10) out.push(`You have told a computer what you ate ${fmt(t.entries)} times. It has never once judged you.`);
+  if (t.fast_hours > 24) out.push(`${fmt(t.fast_hours)} hours of fasting in total. The kitchen has had ${nice(t.fast_hours / 24)} full days off.`);
   if (t.fasts > 0) out.push(`${t.fasts} fasted day${t.fasts === 1 ? '' : 's'}: roughly ${t.fasts * 3} meals politely declined.`);
   if (t.gym_hours > 1) out.push(`${fmt(t.gym_hours, 1)} hours in the gym. Enough time to watch the extended Lord of the Rings trilogy ${nice(t.gym_hours / 11.4)} times.`);
   if (t.prs > 0) out.push(`${t.prs} personal records. Your past self has lost every single argument.`);
