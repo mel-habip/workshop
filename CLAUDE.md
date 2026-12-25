@@ -158,6 +158,8 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-25: v0.6.1. "Add a food" in the review sheet for something the AI missed, and little pictures for the macros instead of
   P / C / F and dots (`macroIcon` in `public/js/food/common.js`: drumstick, bread, avocado, in the bar colours). Also more surprises: what they are is written only at the top of the files in `public/js/fun/`, because Mel
   does not want to know. Never describe them in these notes, a pull request, a release summary or chat. Checked in headless Chromium at 360 px with a stand-in for the AI.
+- 2026-12-25: v0.6.1 is on the real laptop: "Update now" installed its first new version. v0.6.2 adds two more surprises (same rule: not described here).
+  Checked in headless Chromium at 360 px. **Not tried:** a real phone.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
