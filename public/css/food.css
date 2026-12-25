@@ -360,9 +360,21 @@
 .food-review-thumb { width: 56px; height: 56px; flex: none; object-fit: cover; border-radius: 10px; }
 .food-review-src { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .food-review-list { display: flex; flex-direction: column; }
-.food-review-item { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) 0; border-bottom: 1px solid var(--border); }
+.food-review-item { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s1) var(--s2); padding: var(--s2) 0; border-bottom: 1px solid var(--border); }
 .food-review-item:first-child { padding-top: 0; }
-.food-review-item .btn-icon { margin: -6px -10px 0 0; }
+.food-review-rm { margin: -6px -10px 0 0; }
+/* How much of it: - count + and the weight, on every line of the review sheet */
+.food-amt { display: flex; align-items: center; gap: var(--s2); flex: 1 0 100%; min-width: 0; }
+.food-amt .btn-icon, .food-amount-in .btn-icon { flex: none; width: 44px; min-height: 44px; padding: 0; background: var(--surface-2); }
+.food-amt-n { min-width: 56px; text-align: center; font-weight: 600; overflow-wrap: anywhere; }
+.food-amt-weight { display: inline-flex; align-items: center; gap: 6px; }
+.food-amt-n ~ .food-amt-weight { margin-left: auto; }
+.food-amt-weight .input { width: 72px; min-height: 44px; padding: var(--s1) var(--s2); text-align: center; }
+.food-amount-fields { display: flex; gap: var(--s2); }
+.food-amount-in { display: flex; gap: var(--s1); }
+.food-amount-in .input { flex: 1 1 0; min-width: 0; padding-left: var(--s2); padding-right: var(--s2); }
+.food-weight-field { flex: none; width: 78px; }
+.food-weight-field .input { padding: var(--s2); text-align: center; }
 .food-review-line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); min-width: 0; }
 .food-review-line .food-entry-name { min-width: 0; }
 .food-review-kcal { flex: none; white-space: nowrap; }

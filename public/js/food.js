@@ -12,7 +12,7 @@ import {
 } from './core.js';
 import {
   MEALS, MEAL_LABEL, ICON, kcal, grams, healthBadge, macroLine, defaultMeal, mealOf, toItem,
-  mealChipsHtml, wireMealChips, readMeal, busyButton, foodFieldsHtml, readFoodFields,
+  mealChipsHtml, wireMealChips, readMeal, busyButton, foodFieldsHtml, wireFoodForm,
 } from './food/common.js';
 import { openReviewSheet } from './food/review.js';
 import { favChipsHtml, openSaveFavoriteSheet, openManageSheet } from './food/favorites.js';
@@ -1293,11 +1293,12 @@ function openManualSheet() {
     <button class="btn btn-primary btn-block" type="button" data-save>Log it</button>
     <p class="small muted">Your numbers are remembered, so the AI uses them next time.</p>`);
   wireMealChips(sheet);
+  const form = wireFoodForm(sheet);
   $('[data-usuals]', sheet).onclick = () => manage('mem');
   const saveBtn = $('[data-save]', sheet);
   saveBtn.onclick = async () => {
     if (saving) return;
-    const fields = readFoodFields(sheet);
+    const fields = form.read();
     if (!fields) return;
     saving = true;
     busyButton(saveBtn, 'Saving...');
@@ -1313,10 +1314,11 @@ const SOURCE_LABEL = { ai: 'Estimated by AI', barcode: 'From barcode', manual: '
 
 function openEditSheet(entry) {
   let busy = false;
-  const extras = [];
-  if (SOURCE_LABEL[entry.source]) extras.push(SOURCE_LABEL[entry.source]);
-  if (Number(entry.fiber) > 0) extras.push(`Fibre ${grams(entry.fiber)} g`);
-  if (Number(entry.sugar) > 0) extras.push(`Sugar ${grams(entry.sugar)} g`);
+  const extras = (n) => [
+    SOURCE_LABEL[entry.source] || '',
+    Number(n.fiber) > 0 ? `Fibre ${grams(n.fiber)} g` : '',
+    Number(n.sugar) > 0 ? `Sugar ${grams(n.sugar)} g` : '',
+  ].filter(Boolean).join(' · ');
 
   const sheet = openSheet(`
     <div class="food-sheet-head">
@@ -1335,12 +1337,13 @@ function openEditSheet(entry) {
         <span class="subtitle">Health note</span>
         <p class="small">${esc(entry.health_note)}</p>
       </div>` : ''}
-    ${extras.length ? `<p class="small muted">${esc(extras.join(' · '))}</p>` : ''}
+    <p class="small muted" data-extras>${esc(extras(entry))}</p>
     <div class="row">
       <button class="btn btn-danger" type="button" data-del>Delete</button>
       <button class="btn btn-primary grow" type="button" data-save>Save</button>
     </div>`, { onClose: closePhotoViewer });
   wireMealChips(sheet);
+  const form = wireFoodForm(sheet, entry, { onScale: (n) => { $('[data-extras]', sheet).textContent = extras(n); } });
   const saveBtn = $('[data-save]', sheet);
   const delBtn = $('[data-del]', sheet);
   const photoBtn = $('[data-photo-open]', sheet);
@@ -1349,11 +1352,12 @@ function openEditSheet(entry) {
 
   saveBtn.onclick = async () => {
     if (busy) return;
-    const fields = readFoodFields(sheet);
+    const fields = form.read();
     if (!fields) return;
     fields.meal = readMeal(sheet);
     const patch = {};
     for (const [k, v] of Object.entries(fields)) {
+      if (v === null) continue;
       const before = entry[k] ?? (typeof v === 'number' ? 0 : '');
       if (typeof v === 'number' ? Number(before) !== v : String(before) !== v) patch[k] = v;
     }

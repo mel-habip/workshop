@@ -1,13 +1,42 @@
-// Review sheet for an AI estimate: fix any food before logging (fixes are remembered by the server),
+// Review sheet for an AI estimate: change how much of each food there was right on its line (the nutrition
+// follows), tap a food to fix anything else before logging (fixes are remembered by the server),
 // "your usual" tags on foods that came from Mel's memory, and up to 2 clarifying questions with tappable
 // answers. An answer re-runs the analysis once, only when tapped; ignoring the questions and logging is fine.
 import { esc, $, toast, openSheet, closeSheet } from '../core.js';
 import {
-  ICON, kcal, healthBadge, macroLine, toItem, parseQty, defaultMeal, mealChipsHtml, wireMealChips, readMeal,
-  busyButton, foodFieldsHtml, readFoodFields,
+  ICON, kcal, healthBadge, macroLine, toItem, defaultMeal, mealChipsHtml, wireMealChips, readMeal,
+  busyButton, foodFieldsHtml, wireFoodForm, typedNumber,
 } from './common.js';
+import {
+  parseAmount, formatAmount, fmtGrams, stepAmount, withGrams, scaleNutrients, isCorrection,
+} from './amount.js';
 
-const fromAi = (it) => ({ ...toItem(it), usual: it.usual === true, corrected: false });
+/**
+ * A food in the sheet. orig: as estimated, to tell a fix from a bigger or smaller helping. amt: the amount, read.
+ * The numbers shown are base x k, so tapping - and + back and forth never drifts.
+ */
+function reviewItem(it, orig = null, origUsual = false) {
+  const item = { ...toItem(it) };
+  item.amt = parseAmount(item.quantity);
+  item.base = { ...item };
+  item.k = 1;
+  item.orig = orig || { ...toItem(it) };
+  item.origUsual = orig ? origUsual : it.usual === true;
+  return mark(item);
+}
+function mark(item) {
+  item.corrected = isCorrection(item.orig, item);
+  item.usual = item.origUsual && !item.corrected;
+  return item;
+}
+function setAmount(item, amt, factor) {
+  item.amt = amt;
+  item.k *= factor;
+  item.quantity = formatAmount(amt);
+  Object.assign(item, scaleNutrients(item.base, item.k));
+  mark(item);
+}
+const fromAi = (it) => reviewItem(it);
 
 /**
  * res: { items, questions } from POST /api/food/analyze. draft: { text, image } that was analysed.
@@ -21,6 +50,7 @@ export function openReviewSheet(res, draft, ctx) {
   let saving = false;
   let rerunning = false;
   let editing = -1;
+  let editForm = null;
 
   const srcText = draft.text ? `"${draft.text}"` : 'From your photo';
   const sheet = openSheet(`
@@ -110,34 +140,63 @@ export function openReviewSheet(res, draft, ctx) {
           </div>
         </div>`;
     }
-    const tag = it.corrected ? '<span class="food-tag is-edited">edited</span>'
-      : it.usual ? '<span class="food-tag is-usual">your usual</span>' : '';
+    const { amt } = it;
+    const box = amt.g == null ? '' : `
+          <label class="food-amt-weight"><input class="input num" data-grams="${i}" type="text" inputmode="decimal" autocomplete="off"
+            value="${fmtGrams(amt.pure ? amt.n : amt.g)}" aria-label="${esc(`Weight of ${it.name}`)}"><span class="small muted">${amt.pure ? esc(amt.unit) : amt.ml ? 'ml' : 'g'}</span></label>`;
     return `
-      <div class="food-review-item">
+      <div class="food-review-item" data-item="${i}">
         <button class="food-review-main grow" type="button" data-edit="${i}" aria-label="${esc(`Fix ${it.name}`)}">
           <span class="food-review-line">
-            <strong class="food-entry-name">${esc(it.name)}</strong>${tag}
-            <span class="num food-review-kcal"><strong>${kcal(it.calories)}</strong> <span class="small muted">kcal</span></span>
+            <strong class="food-entry-name">${esc(it.name)}</strong><span class="food-tag" data-tag></span>
+            <span class="num food-review-kcal"><strong data-kcal></strong> <span class="small muted">kcal</span></span>
           </span>
-          <span class="food-entry-meta small">
-            ${it.quantity ? `<span class="food-entry-qty muted">${esc(it.quantity)}</span>` : ''}
-            ${macroLine(it)}
-          </span>
+          <span class="food-entry-meta small" data-macros></span>
           ${it.health_score !== null || it.health_note ? `
             <span class="food-review-note small">${healthBadge(it.health_score)}<span class="muted">${esc(it.health_note || '')}</span></span>` : ''}
         </button>
-        <button class="btn btn-ghost btn-icon" type="button" data-remove="${i}" aria-label="Remove ${esc(it.name)}">${ICON.close}</button>
+        <button class="btn btn-ghost btn-icon food-review-rm" type="button" data-remove="${i}" aria-label="Remove ${esc(it.name)}">${ICON.close}</button>
+        <div class="food-amt" role="group" aria-label="${esc(`Amount of ${it.name}`)}">
+          <button class="btn btn-icon" type="button" data-step="-1" data-i="${i}" aria-label="Less ${esc(it.name)}">${ICON.minus}</button>
+          ${amt.pure ? box : '<span class="food-amt-n num" data-count aria-live="polite"></span>'}
+          <button class="btn btn-icon" type="button" data-step="1" data-i="${i}" aria-label="More ${esc(it.name)}">${ICON.plus}</button>
+          ${amt.pure ? (amt.tail ? `<span class="small muted">${esc(amt.tail)}</span>` : '') : box}
+        </div>
       </div>`;
+  }
+
+  /** The parts of a line that change with its amount. Never redraws the input being typed in. */
+  function paintItem(i) {
+    const it = items[i];
+    const row = $(`[data-item="${i}"]`, listEl);
+    if (!row) return;
+    $('[data-kcal]', row).textContent = kcal(it.calories);
+    $('[data-macros]', row).innerHTML = macroLine(it);
+    const tag = $('[data-tag]', row);
+    tag.hidden = !it.corrected && !it.usual;
+    tag.className = `food-tag ${it.corrected ? 'is-edited' : 'is-usual'}`;
+    tag.textContent = it.corrected ? 'edited' : 'your usual';
+    const n = $('[data-count]', row);
+    if (n) n.textContent = formatAmount(it.amt, { short: true });
+    const g = $('[data-grams]', row);
+    if (g && g !== document.activeElement) g.value = fmtGrams(it.amt.pure ? it.amt.n : it.amt.g);
   }
 
   function draw() {
     listEl.innerHTML = items.length
       ? items.map(itemHtml).join('')
       : '<p class="empty small">Everything removed. Cancel and try again.</p>';
+    items.forEach((_, i) => paintItem(i));
+    const form = $('[data-edit-form]', listEl);
+    editForm = form ? wireFoodForm(form, items[editing]) : null;
+    drawTotal();
+  }
+
+  function drawTotal() {
     const sum = (k) => items.reduce((s, it) => s + (Number(it[k]) || 0), 0);
     const anyFixed = items.some((it) => it.corrected);
     $('[data-total]', sheet).innerHTML = items.length
-      ? `<span class="small muted">${anyFixed ? 'Fixes will be remembered' : editing < 0 ? 'Tap a food to fix it' : 'Total'}</span>
+      ? `<span class="small muted">${anyFixed ? 'Fixes will be remembered' : editing < 0 ? 'Tap a food to fix anything else' : 'Total'}</span>
          <span class="food-entry-meta small">${macroLine({ protein: sum('protein'), carbs: sum('carbs'), fat: sum('fat') })}</span>`
       : '';
     saveBtn.disabled = !items.length || saving || rerunning;
@@ -147,26 +206,10 @@ export function openReviewSheet(res, draft, ctx) {
   /** Apply the open edit form. Returns false (after a toast) when a field is invalid. */
   function applyEdit() {
     if (editing < 0) return true;
-    const form = $('[data-edit-form]', listEl);
-    const f = form && readFoodFields(form);
+    const f = editForm?.read();
     if (!f) return false;
     const it = items[editing];
-    const numsSame = ['calories', 'protein', 'carbs', 'fat'].every((k) => Number(it[k]) === f[k]);
-    let next = { ...it, ...f };
-    // Only the amount changed ("2 eggs" -> "3 eggs"): scale every number with it.
-    if (numsSame && f.quantity !== it.quantity) {
-      const a = parseQty(it.quantity);
-      const b = parseQty(f.quantity);
-      if (a && b && a.rest === b.rest) {
-        const k = b.n / a.n;
-        next = { ...next, calories: Math.round(it.calories * k) };
-        for (const key of ['protein', 'carbs', 'fat', 'fiber', 'sugar']) {
-          if (it[key] != null) next[key] = Math.round(it[key] * k * 10) / 10;
-        }
-      }
-    }
-    const changed = f.name !== it.name || f.quantity !== it.quantity || !numsSame;
-    if (changed) items[editing] = { ...next, corrected: true, usual: false };
+    items[editing] = reviewItem({ ...it, ...f }, it.orig, it.origUsual);
     editing = -1;
     return true;
   }
@@ -184,6 +227,15 @@ export function openReviewSheet(res, draft, ctx) {
       return;
     }
     if (e.target.closest('[data-q-go]')) { rerun(); return; }
+    const step = e.target.closest('[data-step]');
+    if (step && !rerunning) {
+      const i = Number(step.dataset.i);
+      const next = stepAmount(items[i].amt, Number(step.dataset.step));
+      setAmount(items[i], next, next.n / items[i].amt.n);
+      paintItem(i);
+      drawTotal();
+      return;
+    }
     const rm = e.target.closest('[data-remove]');
     if (rm) {
       const i = Number(rm.dataset.remove);
@@ -201,6 +253,23 @@ export function openReviewSheet(res, draft, ctx) {
     }
     if (e.target.closest('[data-edit-done]')) { if (applyEdit()) draw(); return; }
     if (e.target.closest('[data-edit-cancel]')) { editing = -1; draw(); }
+  });
+  listEl.addEventListener('input', (e) => {
+    const box = e.target.closest('[data-grams]');
+    if (!box || rerunning || saving) return;
+    const i = Number(box.dataset.grams);
+    const { amt } = items[i];
+    const typed = typedNumber(box.value);
+    if (!typed) return; // empty while typing: keep the last good weight
+    const g = amt.pure ? (typed * amt.g) / amt.n : typed;
+    setAmount(items[i], withGrams(amt, g), g / amt.g);
+    paintItem(i);
+    drawTotal();
+  });
+  listEl.addEventListener('focusin', (e) => { if (e.target.matches('[data-grams]')) e.target.select(); });
+  listEl.addEventListener('focusout', (e) => {
+    const box = e.target.closest('[data-grams]');
+    if (box) setTimeout(() => { if (sheet.isConnected) paintItem(Number(box.dataset.grams)); });
   });
   // Enter in the edit form = Done.
   listEl.addEventListener('keydown', (e) => {

@@ -644,7 +644,7 @@ const whenLabel = (date, ctx) => (date === ctx.today ? 'today' : date === addDay
 
 const FoodItem = z.object({
   name: z.string().describe('Short food name, e.g. "Scrambled eggs"'),
-  quantity: z.string().describe('Amount eaten, e.g. "2 large" or "1 bowl (300 g)"'),
+  quantity: z.string().describe('Amount eaten with the total weight, e.g. "2 large (100 g)" or "1 bowl (300 g)"'),
   calories: z.number().describe('Total kcal for this quantity'),
   protein: z.number().describe('grams'),
   carbs: z.number().describe('grams'),

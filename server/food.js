@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { db, photoDir } from './db.js';
 import { analyzeFood, AiError } from './ai.js';
+import { isCorrection, matchRemembered, scaleNutrients } from '../public/js/food/amount.js';
 
 const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
 const SOURCES = ['ai', 'barcode', 'manual', 'relog'];
@@ -87,15 +88,6 @@ export function matchScore(memoryWords, textWords, head = '') {
   return hits >= need ? hits / memoryWords.length : 0;
 }
 
-/** "2 scoops" -> { n: 2, rest: "scoop" }; null when there is no leading number. */
-function parseQty(q) {
-  const s = String(q || '').toLowerCase().trim().replace(/½/g, '.5').replace(/¼/g, '.25').replace(/¾/g, '.75');
-  const m = /^(\d+(?:[.,]\d+)?|\d+\/\d+|\.\d+)\s*(.*)$/.exec(s);
-  if (!m) return null;
-  const n = m[1].includes('/') ? Number(m[1].split('/')[0]) / Number(m[1].split('/')[1]) : Number(m[1].replace(',', '.'));
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return { n, rest: m[2].replace(/[^a-z]+/g, ' ').trim().split(' ').filter(Boolean).map(singular).join(' ') };
-}
 const sameQty = (a, b) => String(a || '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b || '').trim().toLowerCase().replace(/\s+/g, ' ');
 const MEM_COLS = 'id, key, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source, times_used, last_used';
 
@@ -204,10 +196,10 @@ export function registerFoodRoutes(route, h) {
 
   /**
    * Mark AI items that came from a remembered food. Same quantity -> exactly the remembered numbers;
-   * "2 scoops" vs a remembered "1 scoop" -> scaled here, so the result never drifts; otherwise the
-   * AI's own scaling stands.
+   * "2 scoops" vs a remembered "1 scoop" -> scaled here, so the result never drifts, and "1 block" weighs what
+   * Mel's block weighs (unless `said`, Mel's own words, gives the weight); otherwise the AI's own scaling stands.
    */
-  function applyUsuals(items, usuals) {
+  function applyUsuals(items, usuals, said) {
     const byId = new Map(usuals.map((u) => [u.id, u]));
     const byKey = new Map(usuals.map((u) => [u.key, u]));
     return items.map((it) => {
@@ -221,13 +213,11 @@ export function registerFoodRoutes(route, h) {
         factor = 1;
         out.quantity = mem.quantity;
       } else {
-        const a = parseQty(mem.quantity);
-        const b = parseQty(it.quantity);
-        if (a && b && a.rest === b.rest) factor = b.n / a.n;
+        const m = matchRemembered(mem.quantity, it.quantity, said);
+        if (m) { factor = m.k; out.quantity = m.quantity; }
       }
       if (factor != null) {
-        out.calories = Math.round(mem.calories * factor);
-        for (const k of ['protein', 'carbs', 'fat', 'fiber', 'sugar']) out[k] = Math.round(mem[k] * factor * 10) / 10;
+        Object.assign(out, scaleNutrients(mem, factor));
         if (mem.health_score != null) out.health_score = mem.health_score;
         if (mem.health_note) out.health_note = mem.health_note;
       }
@@ -291,11 +281,11 @@ export function registerFoodRoutes(route, h) {
     const hasImage = typeof image === 'string' && image !== '';
     if (!hasText && !hasImage) throw bad('Describe the food or add a photo first.');
     const usuals = selectUsuals(hasText ? text : '');
+    const replies = cleanAnswers(answers);
+    const said = [hasText ? text : '', ...replies.map((a) => a.answer)].join(' ');
     try {
-      const res = await analyzeFood({
-        text: hasText ? text : undefined, image: hasImage ? image : undefined, answers: cleanAnswers(answers), usuals,
-      });
-      return { items: applyUsuals(res.items, usuals), questions: res.questions };
+      const res = await analyzeFood({ text: hasText ? text : undefined, image: hasImage ? image : undefined, answers: replies, usuals });
+      return { items: applyUsuals(res.items, usuals, said), questions: res.questions };
     } catch (err) {
       if (err instanceof AiError) throw new HttpError(err.status, err.message);
       throw err;
@@ -477,8 +467,10 @@ export function registerFoodRoutes(route, h) {
     if ('health_score' in b) next.health_score = cleanScore(b.health_score);
 
     const keys = Object.keys(next);
-    // Changing what the food is or its numbers is a correction: remember it for next time.
-    const changed = ['name', 'quantity', ...NUTRIENTS].some((k) => k in next && next[k] !== cur[k]);
+    // Changing what the food is or its numbers is a correction: remember it for next time. Just having more or
+    // less of it (the nutrition moved with the amount) is not.
+    const changed = ['name', 'quantity', ...NUTRIENTS].some((k) => k in next && next[k] !== cur[k])
+      && isCorrection(cur, { ...cur, ...next });
     db.exec('BEGIN');
     try {
       if (keys.length) {
