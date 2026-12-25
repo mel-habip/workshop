@@ -180,6 +180,10 @@ const exerciseCols = colsOf('exercises');
 if (!exerciseCols.includes('note')) db.exec("ALTER TABLE exercises ADD COLUMN note TEXT NOT NULL DEFAULT ''");
 if (!exerciseCols.includes('rest_seconds')) db.exec('ALTER TABLE exercises ADD COLUMN rest_seconds INTEGER');
 if (!exerciseCols.includes('archived')) db.exec('ALTER TABLE exercises ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+// superset: neighbours with the same number are done back to back (public/js/gym/superset.js); NULL = on its own.
+for (const t of ['workout_exercises', 'routine_exercises']) {
+  if (!colsOf(t).includes('superset')) db.exec(`ALTER TABLE ${t} ADD COLUMN superset INTEGER`);
+}
 if (!colsOf('workout_sets').includes('warmup')) db.exec('ALTER TABLE workout_sets ADD COLUMN warmup INTEGER NOT NULL DEFAULT 0');
 if (!colsOf('workouts').includes('routine_id')) {
   db.exec('ALTER TABLE workouts ADD COLUMN routine_id INTEGER REFERENCES routines(id) ON DELETE SET NULL');

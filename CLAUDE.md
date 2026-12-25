@@ -63,6 +63,8 @@ public/css/food.css, gym.css   Feature-specific styles only
 public/js/core.js    Shared helpers (api, esc, toast, sheets, dates, settings cache)
 public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
+public/js/food/amount.js   Reads, scales and compares food amounts (pure functions, imported by the server too)
+public/js/gym/superset.js  Superset grouping, moving and rest rules (pure functions, imported by the server too)
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
                      fixes, "your usual" tags, clarifying questions), favorites.js (favourites, Quick log manage sheet),
                      fasting.js (fast timer card, Fasting sheet, stages and their copy)
@@ -139,8 +141,12 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-24: v0.5.0. Longer badge ladders (up to 10 tiers, 70 badges), lifetime calories (Trends sheet and Trophies), and the fast timer.
   Checked with `scripts/test-fasting.mjs` and in headless Chromium at 360 px, on demo data and on a database from v0.4.0.
   **Not tried:** a real phone. There is no notification when a fast reaches its target.
-- Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
-  plate calculator, rest-timer notification while the app is in the background (the vibration only
+- 2026-12-25: v0.6.0. Food amounts drive the nutrition (- / + and weight on every food in the review sheet, same in the edit form; see
+  "Food amounts"), the AI splits a plate into its parts with a weight each, and supersets (see "Supersets"). Checked with
+  `scripts/test-amounts.mjs` and in headless Chromium at 360 px on a database from v0.5.0, with a stand-in for the AI.
+  **Not tried:** how the real model follows the new plate / weight instructions (no API key on the dev machine), a real phone.
+- Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker,
+  barbell plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
 
 ## Notifications
@@ -216,15 +222,15 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
 - `POST /api/food/analyze` body `{ text?, image?, answers? }` (`image` is a `data:image/jpeg;base64,...` URL; text with an
   image is Mel's description of the photo) -> `{ items: [item + { usual, memory_id? }], questions: [{ question, options }] }`.
   Does not save. `usual: true` means the item came from food memory (the server forces the remembered name and the
-  remembered numbers, scaled when the quantity parses with the same unit). `questions` (0-2, each with 2-4 short options)
+  remembered numbers, scaled when the amounts can be compared). `questions` (0-2, each with 2-4 short options)
   only for vague, calorie-dense input; the client re-runs once with `answers: [{ question, answer }]`, which never asks again.
 - `POST /api/food` body `{ date, meal, source, items: [item + { corrected? }], image? }` -> `{ entries: [entry] }`. `image` is the
   same data URL that was sent to analyze; it is stored once and every entry created by the call points at it. Deleting the
   last entry that uses a photo deletes the file. Saves with source `ai` or `manual` are remembered (see food memory below):
   `corrected: true` items (Mel fixed them in the review sheet) and manual entries overwrite the memory; accepted AI items only
   add a new row or bump the use count of an existing one.
-- `PATCH /api/food/:id` body: any subset of entry fields except id/created_at -> `entry + { remembered }`. Changing the name,
-  quantity or a nutrient stores the entry as a corrected memory (`remembered: true`).
+- `PATCH /api/food/:id` body: any subset of entry fields except id/created_at -> `entry + { remembered }`. A fix to the
+  name, the weight per piece or a nutrient is stored as a corrected memory (`remembered: true`); a bigger or smaller amount is not.
 - `DELETE /api/food/:id` -> `{ ok: true }`
 - `GET /api/food/recent` -> `{ items: [item] }` up to 15 distinct foods (by name+quantity), most recent first
 - `PUT /api/food/day/:date` body `{ fasted: bool }` -> `{ date, fasted }`. Marks a day as deliberately fasted (ate nothing).
@@ -235,6 +241,12 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
 - `GET /api/food/lifetime` -> `{ calories, protein, entries, days, since }` everything ever logged, added up (`since` = first date or null).
 - `GET /api/food/barcode/:code` -> `{ name, brand, serving_g, per100: { calories, protein, carbs, fat, fiber, sugar }, health_score, health_note }`
   or 404 when Open Food Facts has no such product. `serving_g` may be null.
+
+Food amounts (`public/js/food/amount.js`): `quantity` stays one text field, read as a count plus a total weight, e.g. `1 block (500 g)`,
+`2 large (100 g)`, `200 g`; the AI is told to always include the weight. Changing the count or the weight scales every nutrient.
+`isCorrection(before, after)` decides what is remembered: another weight for the same count ("1 block" is 100 g, not 500), a new name or
+numbers that do not follow the amount are Mel's fixes; just more or less of a food is not. A remembered "1 block" keeps Mel's weight when the
+AI guesses another one, unless Mel's text names the weight (`matchRemembered`).
 
 Food memory ("your usuals", table `food_memory`, one row per food key): `{ id, name, quantity, calories, protein, carbs, fat,
 fiber, sugar, health_score, health_note, source, times_used, last_used }`, `source` is `corrected` (Mel's numbers) or
@@ -297,7 +309,7 @@ A **workout**: `{ id, date, name, notes, started_at, finished_at, routine_id, du
   logged sets as the plan. `name` defaults to the routine's / repeated workout's name. `started_at` is now.
   For logging a past workout in one go, the body may also carry `started_at`, `finished_at` (ISO with zone, finish >= start) and
   `sets: [{ exercise_id, weight?, reps?, minutes?, distance?, warmup? }]` (1-100; strength needs reps, cardio minutes or distance).
-- `GET /api/workouts/:id` -> `{ workout, exercises: [{ exercise_id, position, plan, name, muscle, kind, note, rest_seconds, archived }],
+- `GET /api/workouts/:id` -> `{ workout, exercises: [{ exercise_id, position, plan, superset, name, muscle, kind, note, rest_seconds, archived }],
   sets: [set + pr + { exercise_name, exercise_kind, exercise_muscle }] }`. `exercises` is the display order; `plan` is the list of
   planned sets or null (the client then plans from last time's sets). Sets are in the order logged.
 - `PATCH /api/workouts/:id` body any of `{ name, notes, date, started_at, finished_at, finished }` -> `workout`.
@@ -308,7 +320,8 @@ A **workout**: `{ id, date, name, notes, started_at, finished_at, routine_id, du
   previous: { id, date, name, duration_s, sets, exercises, volume, distance } | null }`. `previous` is the latest earlier workout with sets
   and the same `routine_id` or the same name.
 - `POST /api/workouts/:id/exercises` body `{ exercise_id }` -> the workout exercise row (201 new, 200 if it was already there)
-- `PUT /api/workouts/:id/exercises` body `{ exercise_ids: [id] }` (all of them, new order) -> `{ exercises: [...] }`
+- `PUT /api/workouts/:id/exercises` body `{ exercise_ids: [id], supersets?: [[id, id]] }` (all of them, new order; `supersets` replaces the
+  grouping, left out = keep it) -> `{ exercises: [...] }`
 - `DELETE /api/workouts/:id/exercises/:exerciseId` -> `{ ok: true, workout_prs }` removes the exercise and its sets from the workout
 - `POST /api/workouts/:id/sets` body `{ exercise_id, weight?, reps?, minutes?, distance?, warmup? }` -> `set + { pr, workout_prs }`
   (adds the exercise to the workout's list if missing)
@@ -331,9 +344,14 @@ Gym AI (`server/gym-ai.js`; 429/503 errors from the budget guard / missing key p
 - `POST /api/routines/draft` body `{ text, today }` -> `{ routines: [{ name, note, exercises: [{ exercise_id | null, name, muscle,
   kind, is_new, sets: [planned set] }] }], note }`. Saves nothing; the client saves through `POST /api/routines` after review.
 
+Supersets: exercises of a workout or routine carry `superset`, a number shared by neighbours done back to back, or null (column `superset` on
+`workout_exercises` / `routine_exercises`). Always read and written through `tidySupersets` (a group is 2+ neighbours, numbered 1, 2...), so
+removing a member never leaves a stale group. They carry over from routine to workout, on Repeat, and when saving a routine. In a workout the rest
+timer starts only when the round is done (longest rest of the group) and the screen moves to the next exercise; warm-ups rest as usual.
+
 Routines (a saved list of exercises with planned sets):
-- `GET /api/routines` -> `{ routines: [{ id, name, position, created_at, last_date, times_done, exercises: [{ exercise_id, name, muscle, kind, archived, sets: [planned set] }] }] }`
-- `POST /api/routines` body `{ name, workout_id? , exercises?: [{ exercise_id, sets }] }` -> `routine` (409 on a duplicate name).
+- `GET /api/routines` -> `{ routines: [{ id, name, position, created_at, last_date, times_done, exercises: [{ exercise_id, name, muscle, kind, archived, superset, sets: [planned set] }] }] }`
+- `POST /api/routines` body `{ name, workout_id? , exercises?: [{ exercise_id, sets, superset? }] }` -> `routine` (409 on a duplicate name).
   With `workout_id` the routine copies that workout's exercises in order with its logged sets as targets, and the workout gets the
   new `routine_id` if it had none.
 - `PATCH /api/routines/:id` body any of `{ name, exercises }` (`exercises` replaces the whole list) -> `routine`

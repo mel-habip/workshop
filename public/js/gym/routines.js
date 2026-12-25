@@ -1,8 +1,9 @@
-// Routines (#routines): saved workouts to start from. Edit name, exercise order, set counts.
+// Routines (#routines): saved workouts to start from. Edit name, exercise order, set counts, supersets.
 // "Build" asks the AI to draft routines from a goal; each draft opens in the same editor and nothing is
 // saved (not even a proposed new exercise) until Mel taps Save there.
 import { api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet, todayStr, fmtDate, fmtNum, navigate, gymW } from '../core.js';
 import { ICON, plural, setText, backHeader, pickExercise, loadExercises, invalidateExercises } from './common.js';
+import { tidySupersets, moveInList, toggleLink, supersetLabels } from './superset.js';
 import { MIC_ICON, canDictate, wireMic, abortDictation } from '../dictate.js';
 
 /** The last AI draft, kept while the app is open so closing a sheet by accident loses nothing. */
@@ -52,6 +53,7 @@ function setsSummary(x) {
 }
 
 function card(r) {
+  const labels = supersetLabels(r.exercises);
   return `<section class="card g-routine">
     <div class="row between">
       <div class="grow">
@@ -61,7 +63,7 @@ function card(r) {
       <button class="btn" data-edit="${r.id}">Edit</button>
       <button class="btn btn-primary" data-start="${r.id}" ${r.exercises.length ? '' : 'disabled'}>Start</button>
     </div>
-    <div class="g-rt-list small">${r.exercises.map((x) => `<span${x.archived ? ' class="muted"' : ''}>${esc(x.name)} <span class="muted num">${esc(setsSummary(x))}</span></span>`).join('')}</div>
+    <div class="g-rt-list small">${r.exercises.map((x, i) => `<span${x.archived ? ' class="muted"' : ''}>${labels[i] ? `<b class="g-ss-mark num">${labels[i]}</b> ` : ''}${esc(x.name)} <span class="muted num">${esc(setsSummary(x))}</span></span>`).join('')}</div>
   </section>`;
 }
 
@@ -176,23 +178,28 @@ function openEditor(r, onSaved, { onBack } = {}) {
 
   const paint = () => {
     const list = $('[data-list]', sheet);
+    r.exercises = tidySupersets(r.exercises);
+    const labels = supersetLabels(r.exercises);
     list.innerHTML = r.exercises.map((x, i) => {
       const work = x.sets.filter((s) => !s.warmup).length;
-      return `<div class="g-rt-row">
+      const linked = x.superset != null && r.exercises[i + 1]?.superset === x.superset;
+      return `<div class="g-rt-row${linked ? ' linked' : ''}">
         <div class="g-rt-move">
-          <button class="btn btn-ghost g-mini" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${ICON.up}</button>
-          <button class="btn btn-ghost g-mini" data-down="${i}" ${i === r.exercises.length - 1 ? 'disabled' : ''} aria-label="Move down">${ICON.down}</button>
+          <button class="btn btn-ghost g-mini" data-up="${i}" ${moveInList(r.exercises, i, -1) ? '' : 'disabled'} aria-label="Move up">${ICON.up}</button>
+          <button class="btn btn-ghost g-mini" data-down="${i}" ${moveInList(r.exercises, i, 1) ? '' : 'disabled'} aria-label="Move down">${ICON.down}</button>
         </div>
-        <div class="grow g-rt-ex"><div>${esc(x.name)}${x.is_new ? ' <span class="g-pill">new</span>' : ''}</div><div class="muted small num">${esc(setsSummary(x))}</div></div>
+        <div class="grow g-rt-ex"><div>${labels[i] ? `<b class="g-ss-mark num">${labels[i]}</b> ` : ''}${esc(x.name)}${x.is_new ? ' <span class="g-pill">new</span>' : ''}</div><div class="muted small num">${esc(setsSummary(x))}</div></div>
         <button class="btn g-mini" data-less="${i}" ${work ? '' : 'disabled'} aria-label="One set less">${ICON.minus}</button>
         <span class="num g-rt-n">${work}</span>
         <button class="btn g-mini" data-more="${i}" aria-label="One set more">${ICON.plus}</button>
         <button class="btn btn-ghost g-mini" data-rm="${i}" aria-label="Remove ${esc(x.name)}">${ICON.x}</button>
-      </div>`;
+      </div>${i < r.exercises.length - 1 ? `<button class="g-rt-link small${linked ? ' on' : ''}" data-link="${i}" aria-pressed="${linked}"
+        aria-label="${esc(`Superset ${x.name} with ${r.exercises[i + 1].name}`)}">${ICON.link}<span>${linked ? 'Superset' : 'Link as superset'}</span></button>` : ''}`;
     }).join('') || '<div class="muted small">No exercises yet.</div>';
-    const swap = (i, j) => { [r.exercises[i], r.exercises[j]] = [r.exercises[j], r.exercises[i]]; paint(); };
-    for (const b of $$('[data-up]', list)) b.onclick = () => swap(Number(b.dataset.up), Number(b.dataset.up) - 1);
-    for (const b of $$('[data-down]', list)) b.onclick = () => swap(Number(b.dataset.down), Number(b.dataset.down) + 1);
+    const move = (i, dir) => { r.exercises = moveInList(r.exercises, i, dir) || r.exercises; paint(); };
+    for (const b of $$('[data-link]', list)) b.onclick = () => { r.exercises = toggleLink(r.exercises, Number(b.dataset.link)); paint(); };
+    for (const b of $$('[data-up]', list)) b.onclick = () => move(Number(b.dataset.up), -1);
+    for (const b of $$('[data-down]', list)) b.onclick = () => move(Number(b.dataset.down), 1);
     for (const b of $$('[data-rm]', list)) b.onclick = () => { r.exercises.splice(Number(b.dataset.rm), 1); paint(); };
     for (const b of $$('[data-more]', list)) {
       b.onclick = () => {
@@ -234,7 +241,7 @@ function openEditor(r, onSaved, { onBack } = {}) {
     btn.disabled = true;
     const saved = await attempt(async () => {
       await createNewExercises(r.exercises);
-      const body = { name: nameEl.value, exercises: r.exercises.map((x) => ({ exercise_id: x.exercise_id, sets: x.sets })) };
+      const body = { name: nameEl.value, exercises: r.exercises.map((x) => ({ exercise_id: x.exercise_id, sets: x.sets, superset: x.superset ?? null })) };
       return r.id ? api('PATCH', `/api/routines/${r.id}`, body) : api('POST', '/api/routines', body);
     });
     if (!saved) { btn.disabled = false; paint(); return; }

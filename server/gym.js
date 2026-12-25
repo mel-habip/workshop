@@ -4,6 +4,7 @@
 import { db, getSettings } from './db.js';
 import { suggestProgression } from './progression.js';
 import { registerGymAiRoutes } from './gym-ai.js';
+import { tidySupersets } from '../public/js/gym/superset.js';
 
 let HttpError, bad, notFound, reqDate, reqId, num, optNum, str, obj, plain;
 
@@ -330,8 +331,8 @@ function listWorkouts() {
 }
 
 const insertWorkoutExercise = () => db.prepare(
-  `INSERT OR IGNORE INTO workout_exercises (workout_id, exercise_id, position, plan)
-   VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM workout_exercises WHERE workout_id = ?), ?)`,
+  `INSERT OR IGNORE INTO workout_exercises (workout_id, exercise_id, position, plan, superset)
+   VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM workout_exercises WHERE workout_id = ?), ?, ?)`,
 );
 
 /** Validate a list of new sets ({ exercise_id, weight?, reps?, minutes?, distance?, warmup? }) for a bulk insert. */
@@ -355,7 +356,7 @@ function insertSets(workoutId, list) {
   const addEx = insertWorkoutExercise();
   const ins = db.prepare('INSERT INTO workout_sets (workout_id, exercise_id, weight, reps, minutes, distance, warmup) VALUES (?, ?, ?, ?, ?, ?, ?)');
   return list.map((f) => {
-    addEx.run(workoutId, f.exercise_id, workoutId, null);
+    addEx.run(workoutId, f.exercise_id, workoutId, null, null);
     return Number(ins.run(workoutId, f.exercise_id, f.weight ?? null, f.reps ?? null, f.minutes ?? null, f.distance ?? null, f.warmup ?? 0).lastInsertRowid);
   });
 }
@@ -365,7 +366,7 @@ function createWorkout({ body }) {
   const date = reqDate(b.date);
   let name = b.name == null ? '' : str(b.name, 'name');
   let routineId = null;
-  let plans = []; // [[exerciseId, plan|null]]
+  let plans = []; // [[exerciseId, plan|null, superset|null]]
   // Logging a workout after the fact (e.g. dictated): its sets and times can come with it.
   const sets = b.sets == null ? null : cleanSetList(b.sets);
   const startedAt = b.started_at == null ? null : reqTs(b.started_at, 'started_at');
@@ -377,18 +378,18 @@ function createWorkout({ body }) {
     if (!r) throw notFound('Routine');
     routineId = r.id;
     name ||= r.name;
-    plans = db.prepare('SELECT exercise_id, sets FROM routine_exercises WHERE routine_id = ? ORDER BY position, id').all(r.id)
-      .map((x) => [x.exercise_id, parsePlan(x.sets)]);
+    plans = db.prepare('SELECT exercise_id, sets, superset FROM routine_exercises WHERE routine_id = ? ORDER BY position, id').all(r.id)
+      .map((x) => [x.exercise_id, parsePlan(x.sets), x.superset]);
   } else if (b.repeat_of != null) {
     const src = getWorkoutRow(reqId(b.repeat_of, 'Workout'));
     if (!src) throw notFound('Workout');
     routineId = src.routine_id ?? null;
     name ||= src.name;
     const setsStmt = db.prepare('SELECT * FROM workout_sets WHERE workout_id = ? AND exercise_id = ? ORDER BY id');
-    plans = db.prepare('SELECT exercise_id, plan FROM workout_exercises WHERE workout_id = ? ORDER BY position, id').all(src.id)
+    plans = db.prepare('SELECT exercise_id, plan, superset FROM workout_exercises WHERE workout_id = ? ORDER BY position, id').all(src.id)
       .map((x) => {
         const sets = setsStmt.all(src.id, x.exercise_id);
-        return [x.exercise_id, sets.length ? sets.map(planOf) : parsePlan(x.plan)];
+        return [x.exercise_id, sets.length ? sets.map(planOf) : parsePlan(x.plan), x.superset];
       });
   }
 
@@ -398,18 +399,18 @@ function createWorkout({ body }) {
     ).run(date, name || 'Workout', routineId, startedAt, finishedAt);
     const id = Number(r.lastInsertRowid);
     const ins = insertWorkoutExercise();
-    for (const [exId, plan] of plans) ins.run(id, exId, id, plan ? JSON.stringify(plan) : null);
+    for (const [exId, plan, superset] of plans) ins.run(id, exId, id, plan ? JSON.stringify(plan) : null, superset ?? null);
     if (sets) insertSets(id, sets);
     return [201, workoutOut(getWorkoutRow(id))];
   });
 }
 
 function workoutExercises(workoutId) {
-  return db.prepare(
-    `SELECT we.exercise_id, we.position, we.plan, e.name, e.muscle, e.kind, e.note, e.rest_seconds, e.archived
+  return tidySupersets(db.prepare(
+    `SELECT we.exercise_id, we.position, we.plan, we.superset, e.name, e.muscle, e.kind, e.note, e.rest_seconds, e.archived
      FROM workout_exercises we JOIN exercises e ON e.id = we.exercise_id
      WHERE we.workout_id = ? ORDER BY we.position, we.id`,
-  ).all(workoutId).map((r) => ({ ...plain(r), plan: parsePlan(r.plan), archived: Boolean(r.archived) }));
+  ).all(workoutId).map((r) => ({ ...plain(r), plan: parsePlan(r.plan), archived: Boolean(r.archived) })));
 }
 
 function showWorkout({ params }) {
@@ -458,7 +459,7 @@ function addWorkoutExercise({ params, body }) {
   if (!getWorkoutRow(id)) throw notFound('Workout');
   const exId = Number.isInteger(obj(body).exercise_id) ? body.exercise_id : null;
   if (exId == null || !getExerciseRow(exId)) throw notFound('Exercise');
-  const r = insertWorkoutExercise().run(id, exId, id, null);
+  const r = insertWorkoutExercise().run(id, exId, id, null, null);
   const row = workoutExercises(id).find((x) => x.exercise_id === exId);
   return r.changes ? [201, row] : row;
 }
@@ -466,13 +467,28 @@ function addWorkoutExercise({ params, body }) {
 function orderWorkoutExercises({ params, body }) {
   const id = reqId(params.id, 'Workout');
   if (!getWorkoutRow(id)) throw notFound('Workout');
-  const ids = obj(body).exercise_ids;
-  const current = workoutExercises(id).map((x) => x.exercise_id);
+  const { exercise_ids: ids, supersets } = obj(body);
+  const rows = workoutExercises(id);
+  const current = rows.map((x) => x.exercise_id);
   if (!Array.isArray(ids) || ids.length !== current.length || [...ids].sort().join() !== [...current].sort().join()) {
     throw bad('exercise_ids must list every exercise of the workout exactly once.');
   }
-  const upd = db.prepare('UPDATE workout_exercises SET position = ? WHERE workout_id = ? AND exercise_id = ?');
-  tx(() => ids.forEach((exId, i) => upd.run(i + 1, id, exId)));
+  const group = new Map(rows.map((x) => [x.exercise_id, x.superset]));
+  if (supersets !== undefined) {
+    if (!Array.isArray(supersets)) throw bad('supersets must be a list of exercise groups.');
+    group.clear();
+    supersets.forEach((g, n) => {
+      if (!Array.isArray(g) || g.length < 2) throw bad('A superset needs at least two exercises.');
+      const at = ids.indexOf(g[0]);
+      if (at < 0 || g.some((exId, i) => ids[at + i] !== exId || group.has(exId))) {
+        throw bad('The exercises of a superset must be next to each other, each in one superset only.');
+      }
+      for (const exId of g) group.set(exId, n + 1);
+    });
+  }
+  const next = tidySupersets(ids.map((exId) => ({ exercise_id: exId, superset: group.get(exId) ?? null })));
+  const upd = db.prepare('UPDATE workout_exercises SET position = ?, superset = ? WHERE workout_id = ? AND exercise_id = ?');
+  tx(() => next.forEach((x, i) => upd.run(i + 1, x.superset, id, x.exercise_id)));
   return { exercises: workoutExercises(id) };
 }
 
@@ -579,11 +595,11 @@ function deleteSet({ params }) {
 /* ---------- routines ---------- */
 
 function routineExercises(routineId) {
-  return db.prepare(
-    `SELECT re.exercise_id, re.sets, e.name, e.muscle, e.kind, e.archived
+  return tidySupersets(db.prepare(
+    `SELECT re.exercise_id, re.sets, re.superset, e.name, e.muscle, e.kind, e.archived
      FROM routine_exercises re JOIN exercises e ON e.id = re.exercise_id
      WHERE re.routine_id = ? ORDER BY re.position, re.id`,
-  ).all(routineId).map((r) => ({ ...plain(r), sets: parsePlan(r.sets) || [], archived: Boolean(r.archived) }));
+  ).all(routineId).map((r) => ({ ...plain(r), sets: parsePlan(r.sets) || [], archived: Boolean(r.archived) })));
 }
 
 const ROUTINE_SELECT = `SELECT r.*, (SELECT MAX(date) FROM workouts WHERE routine_id = r.id) AS last_date,
@@ -616,14 +632,15 @@ function cleanRoutineExercises(list) {
     if (!Number.isInteger(x.exercise_id) || !getExerciseRow(x.exercise_id)) throw notFound('Exercise');
     if (seen.has(x.exercise_id)) throw bad('Each exercise can only appear once in a routine.');
     seen.add(x.exercise_id);
-    return { exercise_id: x.exercise_id, sets: cleanPlan(x.sets) };
+    if (x.superset != null && !Number.isInteger(x.superset)) throw bad('superset must be a whole number or null.');
+    return { exercise_id: x.exercise_id, sets: cleanPlan(x.sets), superset: x.superset ?? null };
   });
 }
 
 function writeRoutineExercises(routineId, list) {
   db.prepare('DELETE FROM routine_exercises WHERE routine_id = ?').run(routineId);
-  const ins = db.prepare('INSERT INTO routine_exercises (routine_id, exercise_id, position, sets) VALUES (?, ?, ?, ?)');
-  list.forEach((x, i) => ins.run(routineId, x.exercise_id, i + 1, JSON.stringify(x.sets)));
+  const ins = db.prepare('INSERT INTO routine_exercises (routine_id, exercise_id, position, sets, superset) VALUES (?, ?, ?, ?, ?)');
+  tidySupersets(list).forEach((x, i) => ins.run(routineId, x.exercise_id, i + 1, JSON.stringify(x.sets), x.superset));
 }
 
 function createRoutine({ body }) {
@@ -635,10 +652,10 @@ function createRoutine({ body }) {
     fromWorkout = getWorkoutRow(reqId(b.workout_id, 'Workout'));
     if (!fromWorkout) throw notFound('Workout');
     const setsStmt = db.prepare('SELECT * FROM workout_sets WHERE workout_id = ? AND exercise_id = ? ORDER BY id');
-    list = db.prepare('SELECT exercise_id, plan FROM workout_exercises WHERE workout_id = ? ORDER BY position, id').all(fromWorkout.id)
+    list = db.prepare('SELECT exercise_id, plan, superset FROM workout_exercises WHERE workout_id = ? ORDER BY position, id').all(fromWorkout.id)
       .map((x) => {
         const sets = setsStmt.all(fromWorkout.id, x.exercise_id);
-        return { exercise_id: x.exercise_id, sets: sets.length ? sets.map(planOf) : parsePlan(x.plan) || [] };
+        return { exercise_id: x.exercise_id, sets: sets.length ? sets.map(planOf) : parsePlan(x.plan) || [], superset: x.superset };
       });
     if (!list.length) throw bad('This workout has no exercises to save yet.');
   } else if (b.exercises != null) {
