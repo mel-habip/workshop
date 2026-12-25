@@ -53,6 +53,12 @@
 @keyframes fun-nudge { 40% { transform: translateX(3px); } }
 @keyframes fun-spin { from { transform: perspective(300px) rotateY(0); } to { transform: perspective(300px) rotateY(720deg); } }
 
+/* The food pictures in the day summary, awake (whimsy.js) */
+.food-mi { transition: scale 0.25s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.food-mi.is-awake { scale: 2; position: relative; z-index: 2; }
+.food-mi-face { fill: var(--bg); stroke: var(--bg); stroke-width: 0.6; stroke-linecap: round; }
+.food-mi-face path { fill: none; stroke-width: 1.4; }
+
 /* Snow, shooting star, golden flash */
 .fun-snow { position: fixed; inset: 0; z-index: 39; pointer-events: none; overflow: hidden; }
 .fun-snow i {
