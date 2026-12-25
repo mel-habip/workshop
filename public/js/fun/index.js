@@ -160,7 +160,8 @@ const handlers = {
     const what = text ? `${text[0].toUpperCase()}${text.slice(1)}. ` : '';
     cheer({ level: 2, art: '🏆', eyebrow: 'New PR', title: name, text: `${what}${line('pr')}` });
     burst(2, { from: el, emoji: ['💪', '⭐', '🔥'] });
-    await check('pr');
+    const res = await check('pr');
+    extras.onPr(res || last);
   },
 
   async finish({ workoutId } = {}) {
