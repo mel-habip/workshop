@@ -46,6 +46,7 @@ server/gym-ai.js     Gym AI (on tap only): parse spoken/typed sets, Coach review
 server/progression.js  Progression rules (no AI, pure functions; the rules are documented at the top of the file)
 server/db.js         Schema + in-place migrations, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
 server/ai.js         analyzeFood({text, image, answers, usuals}) -> { items, questions }; records token cost in ai_usage; enforces the monthly budget
+server/update.js     The "Update now" button: leaves a request file for systemd, reads the updater's status (see "Update button")
 server/admin.js      Settings-tab backend: usage analytics, data overview, daily backups, exports, clean-up, about
 server/assistant.js  Pip, the chat assistant: persona (top of file), data digest, pattern detection, tools (read + log),
                      undo, memory notes, weekly recap; registerAssistantRoutes(route, helpers)
@@ -147,9 +148,12 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   "Food amounts"), the AI splits a plate into its parts with a weight each, and supersets (see "Supersets"). Checked with
   `scripts/test-amounts.mjs` and in headless Chromium at 360 px on a database from v0.5.0, with a stand-in for the AI.
   **Not tried:** how the real model follows the new plate / weight instructions (no API key on the dev machine), a real phone.
-- Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker,
-  rest-timer notification while the app is in the background (the vibration only
-  fires while the page is open; a timer that ended during sleep is cleared silently on return).
+- 2026-12-25, also v0.6.0: fast-target and rest-timer notifications, Undo on the toast after "log again" / a favourite
+  (`toast(message, { undo })`), photo backups, and the "Update now" button. Checked with `scripts/test-notify.mjs`, `scripts/test-admin.mjs`,
+  headless Chromium at 360 px, and `update.sh` run against a scratch git repo with stand-ins for npm, systemctl and curl (new version, broken
+  version, no internet, npm failure). **Not tried:** the updater under real systemd and SELinux, notifications on a real phone (how late a rest
+  alert arrives when the phone sleeps). Mel accepted that anyone on the Tailscale network can start an update without the Fedora password.
+- Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
 
@@ -160,11 +164,15 @@ rules are at the top of `server/notify.js`; `due()` is pure and covered by `node
 
 - Web Push through the browser's push service (needs internet on the laptop and the phone, not Tailscale; opening the app does need
   Tailscale). The content is encrypted; Google sees only that a message was sent.
+- Two alerts that are not reminders (sent while the app is in use too): a running fast reaching its target (`fastDue`, once per fast and target,
+  up to 2 h late, not when food was logged since) and the end of a gym rest. The phone plans the rest alert with `PUT /api/notify/rest` on start and
+  +15 s, and cancels it on Skip; the server keeps it in memory. `sw.js` does not show it while the app is on screen.
 - Tables: `push_subscriptions`, `notify_state` (`vapid` = server key pair, `prefs`, `tz`, `last_open` ms, `enabled` date, `sent`).
   Changing the `vapid` key invalidates every subscription.
-- `GET /api/notify` -> `{ public_key, prefs: { badges, meals, gym, away, meals_time, gym_time }, devices }`; `PUT /api/notify/prefs` any subset
+- `GET /api/notify` -> `{ public_key, prefs: { badges, meals, gym, away, fast, rest, meals_time, gym_time }, devices }`; `PUT /api/notify/prefs` any subset
   (times `HH:MM`, 22:00 at the latest); `POST /api/notify/subscribe` `{ subscription, tz }`; `POST /api/notify/unsubscribe` `{ endpoint }`;
-  `POST /api/notify/seen` `{ tz }` (every time the app comes to the front); `POST /api/notify/test`.
+  `POST /api/notify/seen` `{ tz }` (every time the app comes to the front); `POST /api/notify/test`;
+  `PUT /api/notify/rest` `{ seconds, label?, workout_id? }` (`seconds: null` cancels) -> `{ planned }`.
 - `sw.js` shows them. The "I'm fasting" button marks the day without opening the app.
 
 ## Dates and units
@@ -205,13 +213,24 @@ shown to Mel as-is in a toast, so write it for a person.
   polls it every 5 s only while that section is open; the section opens itself with a warning when `low`.
 - `PUT /api/admin/backup` -> `{ ok, name }` snapshot now; `GET /api/admin/backups` -> `{ backups: [{ name, bytes, at, kind }] }`.
   Backups are `VACUUM INTO` snapshots in `data/backups/workshop-YYYY-MM-DD.db` (server local date). The server checks at startup and every
-  30 min and writes today's if missing; keeps the newest 14 daily files (and 5 `...-preclean.db` safety copies). Database only, not photos.
+  30 min and writes today's if missing; keeps the newest 14 daily files (and 5 `...-preclean.db` safety copies).
+  Photos: one copy each in `data/backups/photos/`, a hard link, so it takes no space until the app deletes its own. A deleted photo goes for good once no daily
+  backup (or pre-clean copy younger than 14 days) mentions it. Same disk, so it does not survive a dead laptop.
   There is deliberately no restore in the app (README explains the manual restore).
 - `GET /api/export/food.csv | workouts.csv | bodyweight.csv | database` -> downloads (CSV is UTF-8 with BOM, CRLF, quoted, text starting with `= + - @` is prefixed with `'`).
   Handlers return `{ __raw: true, headers, body: Buffer }` for non-JSON responses; `index.js` sends them as-is.
 - `POST /api/admin/cleanup/preview` body `{ from, to, food?, workouts?, fasted? }` (dates `YYYY-MM-DD`, inclusive) -> counts
   `{ food_entries, workouts, sets, fasted_days, timed_fasts, photos }`. `POST /api/admin/cleanup` same body plus `confirm: "DELETE"` takes a
   pre-cleanup backup, deletes, removes photo files no longer referenced, returns `{ ok, backup, deleted }`.
+
+### Update button (`server/update.js`)
+- `GET /api/admin/update` -> `{ version, available, state: idle | waiting | running | done | failed, message, at }`; `POST` starts an update (202; 409 while
+  one runs or where the updater is not installed, e.g. on Windows).
+- The app has no rights over its own code. `POST` only creates the empty file `data/update-request`. The systemd path unit
+  `mels-workshop-update.path` (written by `install_updater` in `scripts/fedora-common.sh`, run from `install.sh`) sees it and runs `update.sh` as root, which
+  deletes the file unread and reports in `/run/mels-workshop-update/status`. **Never let the app pass anything to it** (a branch, a version, a URL).
+- `update.sh` goes back to the previous commit when the new version does not start or npm fails.
+- Because there is no login, `index.js` refuses writes that a browser marks as coming from another website (`Sec-Fetch-Site: cross-site`).
 
 ### Food
 A food **item** (not yet saved): `{ name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note }`.

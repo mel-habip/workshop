@@ -41,13 +41,13 @@ What it changes on the laptop: installs Node.js and Tailscale, adds the `mels-wo
 
 ## Updating
 
-Fedora: `cd /opt/mels-workshop && sudo bash update.sh`.
+Fedora: Settings -> About -> **Update now**, or on the laptop `cd /opt/mels-workshop && sudo bash update.sh`. The button appears after `install.sh` has run once with v0.6.0 or later. If a new version does not start, the updater goes back to the previous one.
 
 Windows: double-click **update.bat**. (With a ZIP download, download a new ZIP and copy its files over the folder, keeping `data` and `.env`.)
 
 ## Backing up
 
-The app backs itself up: once a day it saves a copy of the database in `data\backups` (the newest 14 are kept). Settings -> Backups & export shows the last backup and has a "Back up now" button, plus downloads for CSVs and the database file. These backups cover the database only, not meal photos. For a full copy, also copy the `data\photos` folder, or the whole `data` folder.
+The app backs itself up: once a day it saves a copy of the database in `data\backups` (the newest 14 are kept). Settings -> Backups & export shows the last backup and has a "Back up now" button, plus downloads for CSVs and the database file. Meal photos are kept once in `data\backups\photos`, without using extra space; a photo you delete stays there while a daily backup still refers to it (14 days). All of this is on the laptop's own disk, so copy the whole `data` folder somewhere else now and then in case the disk breaks.
 
 **How to restore on Fedora** (put in the date you want):
 
@@ -56,10 +56,11 @@ cd /opt/mels-workshop
 sudo systemctl stop mels-workshop
 sudo rm -f data/workshop.db-wal data/workshop.db-shm
 sudo cp data/backups/workshop-YYYY-MM-DD.db data/workshop.db
+sudo cp -n data/backups/photos/* data/photos/
 sudo bash install.sh
 ```
 
-**How to restore on Windows:** stop the app, copy a file from `data\backups` over `data\workshop.db` (delete `workshop.db-wal` and `workshop.db-shm` next to it if present), then start it again by double-clicking update.bat.
+**How to restore on Windows:** stop the app, copy a file from `data\backups` over `data\workshop.db` (delete `workshop.db-wal` and `workshop.db-shm` next to it if present), copy missing files from `data\backups\photos` to `data\photos`, then start it again by double-clicking update.bat.
 
 ## AI spending limit
 

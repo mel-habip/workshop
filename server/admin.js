@@ -1,15 +1,19 @@
 // Settings-tab backend: AI spend analytics, data overview, backups, CSV/db export, clean-up, about.
 // index.js calls registerAdminRoutes(route, helpers) and startBackups().
 import { readFileSync } from 'node:fs';
-import { readdir, stat, statfs, mkdir, rename, unlink, readFile } from 'node:fs/promises';
+import { readdir, stat, statfs, mkdir, rename, unlink, readFile, link, copyFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, dataDir, photoDir, getSettings } from './db.js';
 import { hasCredentials, monthlySpend } from './ai.js';
+import { registerUpdateRoutes } from './update.js';
 
 const backupDir = path.join(dataDir, 'backups');
+const photoBackupDir = path.join(backupDir, 'photos');
+const PHOTO_RE = /^[0-9a-f-]{36}\.(jpg|png|webp)$/;
 const DAILY_RE = /^workshop-\d{4}-\d{2}-\d{2}\.db$/;
 const CLEAN_RE = /^workshop-\d{4}-\d{2}-\d{2}-\d{6}-preclean\.db$/;
 const KEEP_DAILY = 14;
@@ -67,11 +71,65 @@ async function prune() {
   for (const b of drop) await unlink(path.join(backupDir, b.name)).catch(() => {});
 }
 
+// Meal photos: one copy each in backups/photos. Photos are written once and never changed, so the copy is a hard link: a
+// second name for the same file. It takes no extra space, and the photo survives when the app deletes its own name for it.
+async function backUpPhotos() {
+  await mkdir(photoBackupDir, { recursive: true });
+  const [photos, saved] = (await Promise.all([readdir(photoDir), readdir(photoBackupDir)])).map((l) => l.filter((f) => PHOTO_RE.test(f)));
+  const have = new Set(saved);
+  for (const name of photos) {
+    if (have.has(name)) continue;
+    const from = path.join(photoDir, name);
+    const to = path.join(photoBackupDir, name);
+    try {
+      await link(from, to);
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'EEXIST') continue; // deleted or saved a moment ago
+      // A file system without hard links: a real copy, under a temp name so a crash never leaves half a photo.
+      await copyFile(from, `${to}.tmp`);
+      await rename(`${to}.tmp`, to);
+    }
+  }
+  // Tidying up must not make a good backup look like a failed one.
+  await prunePhotos(saved.filter((name) => !photos.includes(name))).catch((err) => console.error('Old photos were not tidied up:', err.message));
+}
+
+/** Photos deleted from the app go for good once no backup of the last KEEP_DAILY days mentions them. */
+async function prunePhotos(gone) {
+  if (!gone.length) return;
+  const since = Date.now() - KEEP_DAILY * 864e5;
+  const inUse = new Set(db.prepare('SELECT DISTINCT photo FROM food_entries WHERE photo IS NOT NULL').all().map((r) => r.photo));
+  for (const b of await listBackups()) {
+    if (b.kind !== 'daily' && Date.parse(b.at) < since) continue;
+    // A backup that cannot be read throws, and then nothing is deleted.
+    const old = new DatabaseSync(path.join(backupDir, b.name), { readOnly: true });
+    try {
+      if (!old.prepare('PRAGMA table_info(food_entries)').all().some((c) => c.name === 'photo')) continue;
+      for (const r of old.prepare('SELECT DISTINCT photo FROM food_entries WHERE photo IS NOT NULL').all()) inUse.add(r.photo);
+    } finally {
+      old.close();
+    }
+  }
+  for (const name of gone) if (!inUse.has(name)) await unlink(path.join(photoBackupDir, name)).catch(() => {});
+}
+
+/** { files, extra_bytes }: extra = space that only the backup still uses (photos deleted from the app). */
+async function photoBackupInfo() {
+  let files = 0;
+  let extra = 0;
+  for (const name of await readdir(photoBackupDir).catch(() => [])) {
+    const s = PHOTO_RE.test(name) && await stat(path.join(photoBackupDir, name)).catch(() => null);
+    if (s) { files++; if (s.nlink === 1) extra += s.size; }
+  }
+  return { files, extra_bytes: extra };
+}
+
 export async function backupNow({ tag } = {}) {
   const now = new Date();
   const name = tag ? `workshop-${localDay(now)}-${localStamp(now)}-preclean.db` : `workshop-${localDay(now)}.db`;
   await snapshotTo(path.join(backupDir, name));
   await prune();
+  await backUpPhotos();
   return name;
 }
 
@@ -147,11 +205,12 @@ function usageStats() {
 }
 
 async function overview() {
-  const [photos, dbBytes, walBytes, backups] = await Promise.all([
+  const [photos, dbBytes, walBytes, backups, savedPhotos] = await Promise.all([
     dirBytes(photoDir),
     fileBytes(path.join(dataDir, 'workshop.db')),
     fileBytes(path.join(dataDir, 'workshop.db-wal')),
     listBackups(),
+    photoBackupInfo(),
   ]);
   const dates = [
     db.prepare('SELECT MIN(date) AS d FROM food_entries').get().d,
@@ -184,6 +243,8 @@ async function overview() {
       last_name: backups.length ? [...backups].sort((a, b) => (a.at < b.at ? 1 : -1))[0].name : null,
       keep: KEEP_DAILY,
       total_bytes: backups.reduce((a, b) => a + b.bytes, 0),
+      photo_files: savedPhotos.files,
+      photo_extra_bytes: savedPhotos.extra_bytes,
     },
     about: {
       version: pkg.version,
@@ -343,6 +404,7 @@ function flagsOf(o, h) {
 export function registerAdminRoutes(route, h) {
   route('GET', '/api/admin/overview', overview);
   route('GET', '/api/admin/system', system);
+  registerUpdateRoutes(route, h, pkg.version);
 
   route('PUT', '/api/admin/backup', async () => {
     try {
@@ -396,7 +458,7 @@ export function registerAdminRoutes(route, h) {
     }
     let removed = 0;
     for (const p of photos) {
-      if (!/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(p)) continue;
+      if (!PHOTO_RE.test(p)) continue;
       if (db.prepare('SELECT 1 FROM food_entries WHERE photo = ? LIMIT 1').get(p)) continue;
       await unlink(path.join(photoDir, p)).then(() => { removed++; }, () => {});
     }

@@ -172,6 +172,12 @@ if ! restart_app; then
   show_log
   fail 'The app did not answer within 30 seconds. The messages above should say why.'
 fi
+if install_updater; then
+  relabel "/etc/systemd/system/$UPDATER.service"; relabel "/etc/systemd/system/$UPDATER.path"
+  ok 'The "Update now" button in Settings works from now on'
+else
+  note 'The "Update now" button in Settings could not be set up. Updating with update.sh still works.'
+fi
 PORT=$(app_port)
 ok "The app is running on this laptop (http://127.0.0.1:$PORT)"
 if grep -qx crypt <<<"$(lsblk -rno TYPE 2>/dev/null)"; then
@@ -275,5 +281,5 @@ On your Android phone:
   4. Chrome menu (three dots) -> "Add to Home screen" / "Install app".
 
 Your data lives in $ROOT/data (copy that whole folder to back it up).
-To update the app later:  cd $ROOT && sudo bash update.sh
+To update the app later:  Settings -> About -> Update now (or: cd $ROOT && sudo bash update.sh)
 DONE

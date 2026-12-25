@@ -149,7 +149,9 @@ Away from home
 
 Connect with `ssh` as in Stage 1 first, then:
 
-- **Updating the app:** when there is a new version, run
+- **Updating the app:** when there is a new version, tap **Update now** in Settings -> About. It takes a minute or two and needs no
+  password. (Coming from a version before 0.6.0? Run the command below, then `sudo bash /opt/mels-workshop/install.sh` once; that sets
+  up the button.) The same thing on the laptop:
 
   ```
   sudo bash /opt/mels-workshop/update.sh
@@ -163,7 +165,7 @@ Connect with `ssh` as in Stage 1 first, then:
 - **Storage:** Settings -> Laptop shows free storage, memory and CPU use, and warns when less than 2 GB is free.
 - **Changing the API key:** run `sudo nano /opt/mels-workshop/.env`, edit the `ANTHROPIC_API_KEY=` line, save
   (Ctrl+O, Enter, Ctrl+X), then run `sudo systemctl restart mels-workshop`.
-- **Backups:** the app saves a daily copy of the database in `data/backups`. Once a month, also copy everything,
+- **Backups:** the app saves a daily copy of the database in `data/backups`, plus one copy of every meal photo. They are on the same disk. Once a month, also copy everything,
   including meal photos, off the laptop; that protects you if its disk dies. On the laptop, run
 
   ```

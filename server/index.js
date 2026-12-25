@@ -147,6 +147,8 @@ async function handleApi(req, res, url) {
   if (!r) throw new HttpError(405, 'That method is not allowed here.');
   const m = r.re.exec(url.pathname);
   const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+  // There is no login, so another website open on the phone must not be able to change anything here.
+  if (req.method !== 'GET' && req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'Requests from other websites are not allowed.');
   const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : undefined;
   const result = await r.handler({ params, query: url.searchParams, body });
   // Handlers return data, or [status, data] for creates.
