@@ -185,7 +185,7 @@ const handlers = {
       foot.innerHTML = '<span data-fun-level></span><span class="fun-foot-text"></span><span class="fun-foot-go" aria-hidden="true">›</span>';
       root.append(foot);
     }
-    whimsy.foodToys(root);
+    whimsy.foodToys(root, refresh);
     const st = await ensureState();
     $('.fun-foot-text', foot).textContent = tagline(st);
     paintLevel();

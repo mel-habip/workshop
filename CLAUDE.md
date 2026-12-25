@@ -153,6 +153,11 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   headless Chromium at 360 px, and `update.sh` run against a scratch git repo with stand-ins for npm, systemctl and curl (new version, broken
   version, no internet, npm failure). **Not tried:** the updater under real systemd and SELinux, notifications on a real phone (how late a rest
   alert arrives when the phone sleeps). Mel accepted that anyone on the Tailscale network can start an update without the Fedora password.
+- 2026-12-25: v0.6.0 is on the real laptop: the installer went through, "Update now" answers that it has the newest version, and a real plate photo was split
+  into its parts. Not seen yet: the button installing an actual new version.
+- 2026-12-25: v0.6.1. "Add a food" in the review sheet for something the AI missed, and little pictures for the macros instead of
+  P / C / F and dots (`macroIcon` in `public/js/food/common.js`: drumstick, bread, avocado, in the bar colours). Also more surprises: what they are is written only at the top of the files in `public/js/fun/`, because Mel
+  does not want to know. Never describe them in these notes, a pull request, a release summary or chat. Checked in headless Chromium at 360 px with a stand-in for the AI.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -268,6 +273,9 @@ Food amounts (`public/js/food/amount.js`): `quantity` stays one text field, read
 `isCorrection(before, after)` decides what is remembered: another weight for the same count ("1 block" is 100 g, not 500), a new name or
 numbers that do not follow the amount are Mel's fixes; just more or less of a food is not. A remembered "1 block" keeps Mel's weight when the
 AI guesses another one, unless Mel's text names the weight (`matchRemembered`).
+
+"Add a food" in the review sheet sends only the typed or spoken words to `/api/food/analyze` (not the photo) and puts the result under the other foods;
+questions that come back are ignored. Added foods survive a re-run after a clarifying answer. Log with text still in that box adds it first.
 
 Food memory ("your usuals", table `food_memory`, one row per food key): `{ id, name, quantity, calories, protein, carbs, fat,
 fiber, sugar, health_score, health_note, source, times_used, last_used }`, `source` is `corrected` (Mel's numbers) or
@@ -454,7 +462,7 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
 - **Server, `server/fun.js`.** Everything is derived from real data on each request; only what cannot be derived is
   stored. Tables (created at import, additive): `fun_badges(badge, tier, earned_at, seen, quiet)` (one row per earned
   tier) and `fun_state(key, value JSON)` (`init`, `since`, `tz`, `level`, `moments` = celebration keys already shown,
-  `marks`/`counts` = client-reported toy events). 70 badges in `BADGES` (food, fasting, gym, body weight, general, and a
+  `marks`/`counts` = client-reported toy events). 71 badges in `BADGES` (food, fasting, gym, body weight, general, and a
   set of secret ones with riddles), each with up to 10 tiers (Bronze..Unobtainium, or its own `tierNames`; colours are `TIER_COLORS` in `celebrate.js`), emoji art and flavour
   text. First run awards everything already earned **quietly** (one "you already had N" card). XP comes from real
   activity plus badge XP; level titles live in `LEVEL_TITLES`. "Rhythm" = 12-week dots for gym (weeks meeting the

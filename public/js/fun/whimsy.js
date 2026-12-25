@@ -6,6 +6,8 @@
 //   fortune cookie - 1 in 30 food logs that had nothing else to celebrate.
 //   snow           - Dec-Feb, first open of a day, 35% (always on Dec 24-26).
 //   holidays       - New Year's Day, Halloween, Valentine's: a one-off burst on the first open that day.
+//   faces          - tap Protein / Carbs / Fat in the day summary: the little picture wakes up. All three within
+//                    ten seconds: a small party and a secret badge.
 //   toys           - hold the big calorie number on the food screen; tap a met weekly goal on the gym screen.
 import { $, $$, api, todayStr } from '../core.js';
 import { burst, cheer, calm, wiggle } from './celebrate.js';
@@ -127,7 +129,7 @@ function goldenFlash() {
 /* ---------- toys ---------- */
 
 /** Food screen: press and hold the big calorie number for a fountain of today's food. */
-export function foodToys(root) {
+export function foodToys(root, refresh) {
   if (root._funToys) return;
   root._funToys = true;
   let timer = null;
@@ -147,11 +149,42 @@ export function foodToys(root) {
   root.addEventListener('pointercancel', cancel);
   root.addEventListener('pointerleave', cancel);
   root.addEventListener('contextmenu', (e) => { if (e.target.closest('.food-sum-eaten')) e.preventDefault(); });
+  const woken = new Map(); // which picture -> when it was tapped
+  root.addEventListener('click', (e) => {
+    const svg = $('.food-mi', e.target.closest('.food-macro-label') || document.createElement('i'));
+    if (!svg) return;
+    const kind = wake(svg);
+    woken.set(kind, Date.now());
+    if (woken.size < 3 || [...woken.values()].some((t) => Date.now() - t > 10000)) return;
+    woken.clear();
+    setTimeout(async () => {
+      burst(2, { from: svg.closest('.food-macros'), emoji: ['🍗', '🍞', '🥑'] });
+      try { await mark('face'); refresh?.('mark'); } catch { /* offline: they were still happy to see him */ }
+    }, 500);
+  });
   // The "fasted" tick gets a little moon when tapped.
   root.addEventListener('click', (e) => {
     const tick = e.target.closest('.food-fasted-icon');
     if (tick) { wiggle(tick, 'jelly'); burst(1, { from: tick, emoji: ['🌙', '✨'] }); }
   });
+}
+
+const FACES = {
+  protein: ['jelly', '<circle cx="12.5" cy="8" r="1.3"/><circle cx="17" cy="8" r="1.3"/><path d="M13 11q1.8 1.8 3.6 0"/>'],
+  carbs: ['boop', '<circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M9.8 14.5q2.2 2.2 4.4 0"/>'],
+  fat: ['jelly', '<circle cx="10" cy="7.3" r="1.1"/><circle cx="14" cy="7.3" r="1.1"/>'], // the stone is the mouth
+};
+/** One of the little food pictures opens its eyes for a moment. */
+function wake(svg) {
+  const kind = Object.keys(FACES).find((k) => svg.classList.contains(`food-mi-${k}`));
+  if (!$('.food-mi-face', svg)) {
+    const [move, face] = FACES[kind];
+    svg.insertAdjacentHTML('beforeend', `<g class="food-mi-face">${face}</g>`);
+    svg.classList.add('is-awake');
+    wiggle(svg.parentElement, move);
+    setTimeout(() => { $('.food-mi-face', svg)?.remove(); svg.classList.remove('is-awake'); }, 1800);
+  }
+  return kind;
 }
 
 /** Gym home: tapping the "this week" number when the weekly goal is met sets off a sparkle. */

@@ -35,11 +35,23 @@ export function healthBadge(score, digits = 0) {
   return `<span class="badge ${healthClass(s)}" title="Healthiness ${esc(fmtNum(s, digits))} out of 10">${esc(fmtNum(s, digits))}</span>`;
 }
 
+// Protein = drumstick, carbs = slice of bread, fat = avocado. Filled in the colour of the matching bar.
+const MACRO_ART = {
+  protein: ['Protein', '<path d="M14.6 2.6a6.8 6.8 0 0 1 4.8 11.6c-2 2-4.9 2.3-7.8 1.9l-3.7-3.7c-.4-2.9-.1-5.8 1.9-7.8a6.8 6.8 0 0 1 4.8-2z"/><path d="M8.2 13.6l2.2 2.2-2.7 2.7a2.3 2.3 0 1 1-3.3 1.1 2.3 2.3 0 1 1 1.1-3.3z"/>'],
+  carbs: ['Carbs', '<path d="M7.2 3.5h9.6a4.4 4.4 0 0 1 2.7 7.9V18a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 18v-6.6a4.4 4.4 0 0 1 2.7-7.9z"/>'],
+  fat: ['Fat', '<path fill-rule="evenodd" d="M12 2c2.7 0 3.8 2.4 4.6 5 .8 2.5 2.9 4.2 2.9 7.5a7.5 7.5 0 0 1-15 0c0-3.3 2.1-5 2.9-7.5C8.2 4.4 9.3 2 12 2zm0 9.3a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z"/>'],
+};
+/** The little picture for 'protein' | 'carbs' | 'fat'. `alone`: nothing next to it says which one it is. */
+export function macroIcon(key, alone = false) {
+  const [label, art] = MACRO_ART[key];
+  return `<svg class="food-mi food-mi-${key}" viewBox="0 0 24 24" ${alone ? `role="img" aria-label="${label}"` : 'aria-hidden="true"'}>${art}</svg>`;
+}
+
 export function macroLine(x) {
   return `<span class="food-pcf num">`
-    + `<span><b class="food-p">P</b>${grams(x.protein)}</span>`
-    + `<span><b class="food-c">C</b>${grams(x.carbs)}</span>`
-    + `<span><b class="food-f">F</b>${grams(x.fat)}</span>`
+    + `<span>${macroIcon('protein', true)}${grams(x.protein)}</span>`
+    + `<span>${macroIcon('carbs', true)}${grams(x.carbs)}</span>`
+    + `<span>${macroIcon('fat', true)}${grams(x.fat)}</span>`
     + `</span>`;
 }
 
@@ -130,7 +142,7 @@ export function foodFieldsHtml(v = {}) {
     <p class="small muted" data-amount-hint hidden></p>
     <div class="food-fields-grid">
       ${NUM_FIELDS.map(([k, label, mode, dot]) => `
-        <label class="field"><span>${dot ? `<i class="food-dot food-dot-${dot}"></i>` : ''}${label}</span>
+        <label class="field"><span>${dot ? macroIcon(dot) : ''}${label}</span>
           <input class="input num" data-f="${k}" type="text" inputmode="${mode}" placeholder="0" value="${esc(numValue(k))}">
         </label>`).join('')}
     </div>`;

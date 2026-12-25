@@ -2,11 +2,13 @@
 // follows), tap a food to fix anything else before logging (fixes are remembered by the server),
 // "your usual" tags on foods that came from Mel's memory, and up to 2 clarifying questions with tappable
 // answers. An answer re-runs the analysis once, only when tapped; ignoring the questions and logging is fine.
+// "Add a food" is for what the AI missed: typed or spoken, estimated on its own (one AI call), logged with the rest.
 import { esc, $, toast, openSheet, closeSheet } from '../core.js';
 import {
   ICON, kcal, healthBadge, macroLine, toItem, defaultMeal, mealChipsHtml, wireMealChips, readMeal,
   busyButton, foodFieldsHtml, wireFoodForm, typedNumber,
 } from './common.js';
+import { wireMic, abortDictation } from '../dictate.js';
 import {
   parseAmount, formatAmount, fmtGrams, stepAmount, withGrams, scaleNutrients, isCorrection,
 } from './amount.js';
@@ -40,7 +42,7 @@ const fromAi = (it) => reviewItem(it);
 
 /**
  * res: { items, questions } from POST /api/food/analyze. draft: { text, image } that was analysed.
- * ctx: { reanalyse(body) -> res | undefined, save(items, meal, image) -> res | undefined, saved(sheet, draft, items) }
+ * ctx: { analyse(body) -> res | undefined, save(items, meal, image) -> res | undefined, saved(sheet, draft, items) }
  */
 export function openReviewSheet(res, draft, ctx) {
   let items = (res.items || []).map(fromAi);
@@ -49,6 +51,7 @@ export function openReviewSheet(res, draft, ctx) {
   let answered = []; // [{ question, answer }] already applied
   let saving = false;
   let rerunning = false;
+  let adding = false; // a food typed under "Add a food" is being estimated
   let editing = -1;
   let editForm = null;
 
@@ -63,16 +66,18 @@ export function openReviewSheet(res, draft, ctx) {
     </div>
     <div data-qs></div>
     <div class="food-review-list" data-list></div>
+    <div data-add></div>
     <div class="food-review-total" data-total></div>
     <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(defaultMeal())}</div>
     <div class="row">
       <button class="btn btn-ghost" type="button" data-cancel>Cancel</button>
       <button class="btn btn-primary grow" type="button" data-save>Log</button>
-    </div>`);
+    </div>`, { onClose: abortDictation });
   wireMealChips(sheet);
   const saveBtn = $('[data-save]', sheet);
   const qsEl = $('[data-qs]', sheet);
   const listEl = $('[data-list]', sheet);
+  const addEl = $('[data-add]', sheet);
 
   /* ----- questions ----- */
   function drawQs() {
@@ -101,7 +106,7 @@ export function openReviewSheet(res, draft, ctx) {
   }
 
   async function rerun() {
-    if (rerunning || saving) return;
+    if (rerunning || adding || saving) return;
     const list = [...answers].map(([qi, answer]) => ({ question: questions[qi].question, answer }));
     if (!list.length) return;
     rerunning = true;
@@ -110,11 +115,12 @@ export function openReviewSheet(res, draft, ctx) {
     const body = { answers: list };
     if (draft.text) body.text = draft.text;
     if (draft.image) body.image = draft.image;
-    const next = await ctx.reanalyse(body);
+    const next = await ctx.analyse(body);
     rerunning = false;
     if (!sheet.isConnected) return;
     if (next && Array.isArray(next.items) && next.items.length) {
-      items = next.items.map(fromAi);
+      // The answer is about the first analysis: foods Mel added stay.
+      items = [...next.items.map(fromAi), ...items.filter((it) => it.added)];
       questions = [];
       answers.clear();
       answered = list;
@@ -124,6 +130,66 @@ export function openReviewSheet(res, draft, ctx) {
     }
     drawQs();
     draw();
+  }
+
+  /* ----- add a food the AI missed ----- */
+  const addInput = () => $('[data-add-text]', addEl);
+  function drawAdd(open) {
+    abortDictation();
+    if (!open) {
+      addEl.innerHTML = `<button class="btn btn-ghost btn-block food-add-btn" type="button" data-add-open>${ICON.plus}<span>Add a food</span></button>`;
+      return;
+    }
+    addEl.innerHTML = `
+      <form class="food-ask food-add" autocomplete="off">
+        <input class="food-ask-input" data-add-text type="text" enterkeyhint="done" autocapitalize="sentences" maxlength="500"
+          placeholder="e.g. 50 g gravy" aria-label="What is missing?">
+        <button class="btn btn-ghost btn-icon food-ask-mic" data-add-mic type="button" aria-label="Dictate" aria-pressed="false">${ICON.mic}</button>
+        <button class="btn btn-primary btn-icon food-ask-send" data-add-go type="submit" aria-label="Add this food">${ICON.plus}</button>
+      </form>`;
+    const input = addInput();
+    wireMic($('[data-add-mic]', addEl), input, {
+      maxLength: 500,
+      onState: (on) => { input.placeholder = on ? 'Listening...' : 'e.g. 50 g gravy'; },
+    });
+    $('form', addEl).onsubmit = (e) => { e.preventDefault(); addFood(); };
+    input.focus();
+  }
+
+  /** Estimate the typed food by itself and put it under the others. */
+  async function addFood() {
+    if (adding || rerunning || saving) return;
+    abortDictation(); // what was heard so far is already in the box
+    const input = addInput();
+    const text = input.value.trim();
+    if (!text) { input.focus(); return; }
+    adding = true;
+    const go = $('[data-add-go]', addEl);
+    go.innerHTML = '<span class="spinner"></span>';
+    for (const el of addEl.querySelectorAll('input, button')) el.disabled = true;
+    drawTotal();
+    const next = await ctx.analyse({ text });
+    adding = false;
+    if (!sheet.isConnected) return;
+    const found = next?.items || [];
+    if (found.length) {
+      const wasEmpty = !items.length;
+      for (const raw of found) {
+        items.push(Object.assign(fromAi(raw), { added: true }));
+        // Added to the end instead of redrawn: an open edit form above keeps what was typed.
+        if (!wasEmpty) {
+          listEl.insertAdjacentHTML('beforeend', itemHtml(items.at(-1), items.length - 1));
+          paintItem(items.length - 1);
+        }
+      }
+      if (wasEmpty) draw();
+      drawAdd(false);
+    } else {
+      go.innerHTML = ICON.plus;
+      for (const el of addEl.querySelectorAll('input, button')) el.disabled = false;
+      if (next) toast('No food found in that. Try describing it differently.', { error: true });
+    }
+    drawTotal();
   }
 
   /* ----- items ----- */
@@ -185,7 +251,7 @@ export function openReviewSheet(res, draft, ctx) {
   function draw() {
     listEl.innerHTML = items.length
       ? items.map(itemHtml).join('')
-      : '<p class="empty small">Everything removed. Cancel and try again.</p>';
+      : '<p class="empty small">Everything removed. Add a food, or cancel.</p>';
     items.forEach((_, i) => paintItem(i));
     const form = $('[data-edit-form]', listEl);
     editForm = form ? wireFoodForm(form, items[editing]) : null;
@@ -196,10 +262,10 @@ export function openReviewSheet(res, draft, ctx) {
     const sum = (k) => items.reduce((s, it) => s + (Number(it[k]) || 0), 0);
     const anyFixed = items.some((it) => it.corrected);
     $('[data-total]', sheet).innerHTML = items.length
-      ? `<span class="small muted">${anyFixed ? 'Fixes will be remembered' : editing < 0 ? 'Tap a food to fix anything else' : 'Total'}</span>
+      ? `<span class="small muted">${anyFixed ? 'Fixes will be remembered' : editing < 0 ? 'Tap a food to fix it' : 'Total'}</span>
          <span class="food-entry-meta small">${macroLine({ protein: sum('protein'), carbs: sum('carbs'), fat: sum('fat') })}</span>`
       : '';
-    saveBtn.disabled = !items.length || saving || rerunning;
+    saveBtn.disabled = !items.length || saving || rerunning || adding;
     if (!saving) saveBtn.textContent = items.length ? `Log ${kcal(sum('calories'))} kcal` : 'Log';
   }
 
@@ -209,15 +275,16 @@ export function openReviewSheet(res, draft, ctx) {
     const f = editForm?.read();
     if (!f) return false;
     const it = items[editing];
-    items[editing] = reviewItem({ ...it, ...f }, it.orig, it.origUsual);
+    items[editing] = Object.assign(reviewItem({ ...it, ...f }, it.orig, it.origUsual), { added: it.added });
     editing = -1;
     return true;
   }
 
   sheet.addEventListener('click', (e) => {
     if (saving) return;
+    if (e.target.closest('[data-add-open]')) { drawAdd(true); return; }
     const opt = e.target.closest('[data-q]');
-    if (opt && !rerunning) {
+    if (opt && !rerunning && !adding) {
       const qi = Number(opt.dataset.q);
       const q = questions[qi];
       if (!q) return;
@@ -278,8 +345,10 @@ export function openReviewSheet(res, draft, ctx) {
 
   $('[data-cancel]', sheet).onclick = closeSheet;
   saveBtn.onclick = async () => {
-    if (saving || rerunning || !items.length) return;
+    if (saving || rerunning || adding || !items.length) return;
     if (!applyEdit()) return;
+    // Typed but not added yet: add it now rather than lose it, and let Mel see the numbers before logging.
+    if (addInput()?.value.trim()) { draw(); addFood(); return; }
     saving = true;
     busyButton(saveBtn, 'Saving...');
     const payload = items.map((it) => (it.corrected ? { ...toItem(it), corrected: true } : toItem(it)));
@@ -291,4 +360,5 @@ export function openReviewSheet(res, draft, ctx) {
 
   drawQs();
   draw();
+  drawAdd(false);
 }

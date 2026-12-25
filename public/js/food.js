@@ -11,7 +11,7 @@ import {
   todayStr, addDays, parseDate, fmtDate, fmtNum, getSettings, fun,
 } from './core.js';
 import {
-  MEALS, MEAL_LABEL, ICON, kcal, grams, healthBadge, macroLine, defaultMeal, mealOf, toItem,
+  MEALS, MEAL_LABEL, ICON, kcal, grams, healthBadge, macroIcon, macroLine, defaultMeal, mealOf, toItem,
   mealChipsHtml, wireMealChips, readMeal, busyButton, foodFieldsHtml, wireFoodForm,
 } from './food/common.js';
 import { openReviewSheet } from './food/review.js';
@@ -327,7 +327,7 @@ function macroHtml(label, value, goal, key) {
   const pct = gl > 0 ? Math.min(100, (v / gl) * 100) : 0;
   return `
     <div class="food-macro">
-      <div class="food-macro-label small"><i class="food-dot food-dot-${key}"></i>${label}</div>
+      <div class="food-macro-label small">${macroIcon(key)}${label}</div>
       <div class="food-macro-val num"><strong>${grams(v)}</strong><span class="muted small">${gl > 0 ? ` / ${fmtNum(gl, 0)}` : ''} g</span></div>
       <div class="bar" style="--pct:${pct.toFixed(1)};--bar-color:var(--${key})"><i></i></div>
     </div>`;
@@ -695,7 +695,7 @@ function openTrendsSheet() {
       const kind = dayKind(d, 0);
       const what = kind === 'fasted' ? 'Fasted'
         : kind === 'none' ? (d.date === todayStr() ? 'Nothing yet' : 'Not logged')
-          : `${kcal(d.calories)} kcal · P ${grams(Math.round(Number(d.protein) || 0))} g`;
+          : `${kcal(d.calories)} kcal · ${grams(Math.round(Number(d.protein) || 0))} g protein`;
       readText.textContent = `${fmtDate(d.date)} · ${what}`;
       readout.disabled = false;
       readOpen.hidden = false;
@@ -949,8 +949,8 @@ async function analyse() {
     return;
   }
   openReviewSheet(res, { text, image }, {
-    // A tapped answer to a clarifying question: one more analysis with the answers appended.
-    reanalyse: (body) => attempt(() => api('POST', '/api/food/analyze', body)),
+    // One more analysis: a tapped answer to a clarifying question, or a food the first one missed.
+    analyse: (body) => attempt(() => api('POST', '/api/food/analyze', body)),
     save: (list, meal, img) => saveItems(list, meal, 'ai', img),
     saved: (sheet, draft, saved) => {
       // Clear the quick-add draft only if Mel hasn't started typing something new meanwhile.
@@ -1248,7 +1248,7 @@ function openProductSheet(p) {
       ${amountChips.map(([g, label]) => `<button class="chip food-amount-chip" type="button" data-g="${esc(fmtNum(g))}">${esc(label)}</button>`).join('')}
     </div>
     <div class="food-nutri" data-nutri></div>
-    <p class="small muted">Per 100 g: ${kcal(per.calories)} kcal · P ${grams(per.protein)} · C ${grams(per.carbs)} · F ${grams(per.fat)}</p>
+    <p class="small muted">Per 100 g: ${kcal(per.calories)} kcal ${macroLine(per)}</p>
     <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(defaultMeal())}</div>
     <button class="btn btn-primary btn-block" type="button" data-save>Log</button>`);
   wireMealChips(sheet);
@@ -1264,9 +1264,9 @@ function openProductSheet(p) {
     const it = scaled(g || 0);
     $('[data-nutri]', sheet).innerHTML = `
       <div class="food-nutri-cell"><strong class="num">${kcal(it.calories)}</strong><span>kcal</span></div>
-      <div class="food-nutri-cell"><strong class="num">${grams(it.protein)}</strong><span><i class="food-dot food-dot-protein"></i>Protein</span></div>
-      <div class="food-nutri-cell"><strong class="num">${grams(it.carbs)}</strong><span><i class="food-dot food-dot-carbs"></i>Carbs</span></div>
-      <div class="food-nutri-cell"><strong class="num">${grams(it.fat)}</strong><span><i class="food-dot food-dot-fat"></i>Fat</span></div>`;
+      <div class="food-nutri-cell"><strong class="num">${grams(it.protein)}</strong><span>${macroIcon('protein')}Protein</span></div>
+      <div class="food-nutri-cell"><strong class="num">${grams(it.carbs)}</strong><span>${macroIcon('carbs')}Carbs</span></div>
+      <div class="food-nutri-cell"><strong class="num">${grams(it.fat)}</strong><span>${macroIcon('fat')}Fat</span></div>`;
     if (!saving) {
       saveBtn.disabled = !g;
       saveBtn.textContent = g ? `Log ${kcal(it.calories)} kcal` : 'Enter an amount';

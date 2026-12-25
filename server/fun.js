@@ -363,6 +363,8 @@ export const BADGES = [ // exported for scripts/test-fasting.mjs
     flavour: 'Caught a shooting star. Your wish has been forwarded to the relevant department.', value: (c) => ((c.counts.star || 0) >= 1 ? 1 : 0) },
   { id: 'golden', cat: 'secret', secret: true, art: '✨', name: 'Midas Touch', tiers: [1], riddle: 'One bite in a hundred and fifty shines.',
     flavour: 'Found a golden bite. It tasted exactly the same, but shinier.', value: (c) => ((c.counts.gold || 0) >= 1 ? 1 : 0) },
+  { id: 'faces', cat: 'secret', secret: true, art: '👀', name: 'Lunch Is Looking', tiers: [1], riddle: 'Three of them. Asleep, right under your numbers.',
+    flavour: 'Woke up all three. They saw everything you ate today. They are not judging.', value: (c) => ((c.counts.face || 0) >= 1 ? 1 : 0) },
 ];
 const BADGE_BY_ID = new Map(BADGES.map((b) => [b.id, b]));
 
