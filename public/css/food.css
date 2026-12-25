@@ -380,6 +380,8 @@
 .food-review-kcal { flex: none; white-space: nowrap; }
 .food-review-note { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s1); }
 .food-review-note .badge { flex: none; height: 18px; min-width: 22px; font-size: 11px; }
+.food-add-btn { justify-content: flex-start; color: var(--accent); padding-inline: 0; }
+.food-review-item:last-child { border-bottom: 0; }
 .food-review-total { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
 .food-review-total:empty { display: none; }
 /* The whole food line is a button: tap to fix it. */

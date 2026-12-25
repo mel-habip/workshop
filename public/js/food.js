@@ -949,8 +949,8 @@ async function analyse() {
     return;
   }
   openReviewSheet(res, { text, image }, {
-    // A tapped answer to a clarifying question: one more analysis with the answers appended.
-    reanalyse: (body) => attempt(() => api('POST', '/api/food/analyze', body)),
+    // One more analysis: a tapped answer to a clarifying question, or a food the first one missed.
+    analyse: (body) => attempt(() => api('POST', '/api/food/analyze', body)),
     save: (list, meal, img) => saveItems(list, meal, 'ai', img),
     saved: (sheet, draft, saved) => {
       // Clear the quick-add draft only if Mel hasn't started typing something new meanwhile.
