@@ -155,7 +155,8 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   alert arrives when the phone sleeps). Mel accepted that anyone on the Tailscale network can start an update without the Fedora password.
 - 2026-12-25: v0.6.0 is on the real laptop: the installer went through, "Update now" answers that it has the newest version, and a real plate photo was split
   into its parts. Not seen yet: the button installing an actual new version.
-- 2026-12-25: v0.6.1. "Add a food" in the review sheet for something the AI missed. Checked in headless Chromium at 360 px with a stand-in for the AI.
+- 2026-12-25: v0.6.1. "Add a food" in the review sheet for something the AI missed, and little pictures for the macros instead of
+  P / C / F and dots (`macroIcon` in `public/js/food/common.js`: drumstick, bread, avocado, in the bar colours). Checked in headless Chromium at 360 px with a stand-in for the AI.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications

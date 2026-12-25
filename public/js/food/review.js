@@ -262,7 +262,7 @@ export function openReviewSheet(res, draft, ctx) {
     const sum = (k) => items.reduce((s, it) => s + (Number(it[k]) || 0), 0);
     const anyFixed = items.some((it) => it.corrected);
     $('[data-total]', sheet).innerHTML = items.length
-      ? `<span class="small muted">${anyFixed ? 'Fixes will be remembered' : editing < 0 ? 'Tap a food to fix anything else' : 'Total'}</span>
+      ? `<span class="small muted">${anyFixed ? 'Fixes will be remembered' : editing < 0 ? 'Tap a food to fix it' : 'Total'}</span>
          <span class="food-entry-meta small">${macroLine({ protein: sum('protein'), carbs: sum('carbs'), fat: sum('fat') })}</span>`
       : '';
     saveBtn.disabled = !items.length || saving || rerunning || adding;
