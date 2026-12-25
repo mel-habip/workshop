@@ -1004,6 +1004,18 @@ function afterSave(sheet, message) {
   fun('food', { date: state.date });
 }
 
+/** Undo on the toast after a one-tap log: remove just those entries, and give a fasted day its mark back. */
+async function undoLog(entries, wasFasted) {
+  const ok = await attempt(async () => {
+    for (const e of entries) await api('DELETE', `/api/food/${e.id}`);
+    // Refused when something else was logged on that day meanwhile, and then it is no fasted day anyway.
+    if (wasFasted) await api('PUT', `/api/food/day/${entries[0].date}`, { fasted: true }).catch(() => {});
+    return true;
+  });
+  if (ok) toast('Undone');
+  if (alive()) refresh();
+}
+
 /* ---------- Recent chips: re-log without the AI ---------- */
 
 async function relog(idx, btn) {
@@ -1015,11 +1027,12 @@ async function relog(idx, btn) {
   u.relogging.add(key);
   btn.disabled = true;
   const meal = defaultMeal();
+  const wasFasted = Boolean(u.day?.fasted);
   const res = await saveItems([toItem(item)], meal, 'relog');
   u.relogging.delete(key);
   btn.disabled = false;
   if (!res) return;
-  toast(`Logged ${item.name} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(item.calories)} kcal`);
+  toast(`Logged ${item.name} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(item.calories)} kcal`, { undo: () => undoLog(res.entries, wasFasted) });
   refresh();
   fun('food', { date: state.date, from: btn });
 }
@@ -1033,12 +1046,13 @@ async function logFavorite(id, btn) {
   u.favBusy.add(id);
   btn.disabled = true;
   const meal = defaultMeal();
+  const wasFasted = Boolean(u.day?.fasted);
   const res = await attempt(() => api('POST', `/api/food/favorites/${id}/log`, { date: state.date, meal }));
   u.favBusy.delete(id);
   btn.disabled = false;
   if (!res) return;
   const n = fav.items.length;
-  toast(`Logged ${fav.name}${n > 1 ? ` (${n})` : ''} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(fav.calories)} kcal`);
+  toast(`Logged ${fav.name}${n > 1 ? ` (${n})` : ''} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(fav.calories)} kcal`, { undo: () => undoLog(res.entries, wasFasted) });
   refresh();
   fun('food', { date: state.date, from: btn });
 }

@@ -27,6 +27,10 @@ export function activeFast() {
   const r = db.prepare(`SELECT ${COLS} FROM fasts WHERE ended_at IS NULL`).get();
   return r ? out(r) : null;
 }
+/** Real food logged since a running fast began (a late log of the last meal does not count). */
+export const eatenSince = (fast) => db.prepare(
+  'SELECT id, date, name, created_at FROM food_entries WHERE created_at > ? AND calories >= ? ORDER BY created_at LIMIT 20',
+).all(toSqlTs(tsMs(fast.started_at) + SOON_AFTER), REAL_FOOD_KCAL).map((r) => ({ ...r }));
 /** Finished timed fasts, newest first. */
 export const timedFasts = () => db.prepare(`SELECT ${COLS} FROM fasts WHERE ended_at IS NOT NULL ORDER BY started_at DESC`).all().map(out);
 
@@ -131,16 +135,13 @@ export function registerFastingRoutes(route, { HttpError, bad, notFound, reqDate
     const top = longestSpan(spans);
     // Food logged since the start: the client offers to end the fast there. It decides what was really eaten then
     // (an entry for another day is a late log).
-    const eaten = active
-      ? db.prepare('SELECT id, date, name, created_at FROM food_entries WHERE created_at > ? AND calories >= ? ORDER BY created_at LIMIT 20')
-        .all(toSqlTs(tsMs(active.started_at) + SOON_AFTER), REAL_FOOD_KCAL)
-      : [];
+    const eaten = active ? eatenSince(active) : [];
     const lastFood = db.prepare('SELECT date, created_at FROM food_entries ORDER BY created_at DESC, id DESC LIMIT 1').get();
     const recent = done.slice(0, 10);
     return {
       active,
       fasts: done.slice(0, 60),
-      eaten: eaten.map((r) => ({ ...r })),
+      eaten,
       last_food: lastFood ? { ...lastFood } : null,
       stats: {
         count: done.length,

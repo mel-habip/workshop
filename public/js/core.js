@@ -61,12 +61,20 @@ export function fmtNum(n, digits = 1) {
 
 /* ---------- Toasts ---------- */
 
-export function toast(message, { error = false } = {}) {
+/** `undo`: adds an Undo button and keeps the toast up longer. */
+export function toast(message, { error = false, undo = null } = {}) {
   const el = document.createElement('div');
   el.className = `toast${error ? ' error' : ''}`;
   el.textContent = message;
+  if (undo) {
+    const b = document.createElement('button');
+    b.className = 'toast-undo';
+    b.textContent = 'Undo';
+    b.onclick = () => { el.remove(); undo(); };
+    el.append(b);
+  }
   $('#toast-root').append(el);
-  setTimeout(() => el.remove(), error ? 5000 : 2200);
+  setTimeout(() => el.remove(), undo ? 7000 : error ? 5000 : 2200);
 }
 /** Run an async action and show its error as a toast. Returns undefined on failure. */
 export async function attempt(fn) {
