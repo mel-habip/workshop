@@ -1,5 +1,5 @@
 // Helpers shared by the gym screens: formatting, time, the exercise cache and the exercise picker.
-import { api, esc, $, $$, attempt, openSheet, closeSheet, fmtDate, fmtNum } from '../core.js';
+import { api, esc, $, $$, attempt, openSheet, closeSheet, fmtDate, fmtNum, gymUnit, gymW } from '../core.js';
 
 export const ICON = {
   minus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>',
@@ -9,6 +9,8 @@ export const ICON = {
   check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>',
   down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  plates: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h3M19 12h3M9 12h6M6.5 7v10M9 5v14M15 5v14M17.5 7v10"/></svg>',
+  link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/></svg>',
   x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>',
   spark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>',
@@ -29,14 +31,14 @@ export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** Working-set volume (warm-ups never count). */
 export const setVolume = (s) => (s.warmup ? 0 : (Number(s.weight) || 0) * (Number(s.reps) || 0));
 
-/** 12450 -> "12,450", 123456 -> "123k". */
-export function fmtVol(v) {
-  const n = Math.round(Number(v) || 0);
+/** A volume in kg, shown in the gym unit: 12450 -> "12,450", 123456 -> "123k". */
+export function fmtVol(kg) {
+  const n = Math.round(Number(gymW(kg)) || 0);
   if (n >= 100000) return `${Math.round(n / 1000)}k`;
   return n.toLocaleString();
 }
 
-/** "80 × 8" / "BW × 8" for strength, "30 min · 5 km" for cardio. */
+/** "80 × 8" / "BW × 8" for strength (s.weight is kg, shown in the gym unit), "30 min · 5 km" for cardio. */
 export function setText(s, kind, withUnit = false) {
   if (kind === 'cardio') {
     const parts = [];
@@ -44,7 +46,7 @@ export function setText(s, kind, withUnit = false) {
     if (s.distance != null) parts.push(`${fmtNum(s.distance, 2)} km`);
     return parts.join(' · ') || '-';
   }
-  const w = s.weight != null && s.weight !== 0 ? `${fmtNum(s.weight, 2)}${withUnit ? ' kg' : ''}` : 'BW';
+  const w = s.weight != null && s.weight !== 0 ? `${fmtNum(gymW(s.weight), 2)}${withUnit ? ` ${gymUnit()}` : ''}` : 'BW';
   return `${w} × ${s.reps ?? '?'}`;
 }
 
@@ -196,7 +198,7 @@ function askNew(sheet, name, back, choose) {
     <h2 class="g-sheet-title">New exercise</h2>
     <div class="g-new-name">${esc(name)}</div>
     <div class="g-seg" data-kinds>
-      <button class="chip active" data-kind="strength">Strength (kg × reps)</button>
+      <button class="chip active" data-kind="strength">Strength (${gymUnit()} × reps)</button>
       <button class="chip" data-kind="cardio">Cardio (min, km)</button>
     </div>
     <div class="subtitle">Muscle group</div>

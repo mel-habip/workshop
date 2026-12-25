@@ -3,7 +3,7 @@
 // entries grouped by meal (or a "fasted" mark on an empty day), a 7-day calories chart, and a Trends sheet
 // for 7-120 days. Meal photos sent for analysis are saved with the entries.
 // Split out: food/common.js (shared helpers and the food form), food/review.js (AI review sheet with fixes and
-// clarifying questions), food/favorites.js (favourites and the remembered-foods sheet).
+// clarifying questions), food/favorites.js (favourites and the remembered-foods sheet), food/fasting.js (fast timer).
 // Contract: CLAUDE.md -> "API contract" -> Food. Everything from the user, the AI or Open Food Facts
 // goes through esc() before it reaches innerHTML.
 import {
@@ -12,10 +12,11 @@ import {
 } from './core.js';
 import {
   MEALS, MEAL_LABEL, ICON, kcal, grams, healthBadge, macroLine, defaultMeal, mealOf, toItem,
-  mealChipsHtml, wireMealChips, readMeal, busyButton, foodFieldsHtml, readFoodFields,
+  mealChipsHtml, wireMealChips, readMeal, busyButton, foodFieldsHtml, wireFoodForm,
 } from './food/common.js';
 import { openReviewSheet } from './food/review.js';
 import { favChipsHtml, openSaveFavoriteSheet, openManageSheet } from './food/favorites.js';
+import { mountFastCard } from './food/fasting.js';
 
 const BARCODE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
 // Used only if /api/settings fails, so the screen still renders something sensible.
@@ -112,6 +113,7 @@ function shellHtml() {
   return `
     <header class="food-head" data-head></header>
     <section class="card food-summary" data-summary aria-live="polite"></section>
+    <section class="card fast-card" data-fast-card hidden></section>
     <section class="card food-quick">
       <form class="food-ask" data-ask autocomplete="off">
         <input class="food-ask-input" data-text type="text" enterkeyhint="send" autocapitalize="sentences"
@@ -200,6 +202,10 @@ async function refresh() {
   const date = state.date;
   renderHeader();
   u.root.classList.add('is-loading');
+  // The timer belongs to now, so it only shows on today.
+  const fastCard = $('[data-fast-card]', u.root);
+  if (date === todayStr()) mountFastCard(fastCard, () => { if (alive(u)) refresh(); });
+  else fastCard.hidden = true;
 
   // Recent and history are nice-to-have: their failures are logged, not toasted, so a dead server
   // produces one toast rather than three.
@@ -532,6 +538,7 @@ function openTrendsSheet() {
   if (!alive()) return;
   const u = ui;
   let all = null; // history days, oldest first, ending today
+  let life = null; // lifetime totals
   let closed = false;
   let token = 0;
 
@@ -564,7 +571,9 @@ function openTrendsSheet() {
   async function load() {
     const t = ++token;
     body.innerHTML = '<div class="food-trend-state"><span class="spinner"></span><span>Loading...</span></div>';
+    const lifeP = api('GET', '/api/food/lifetime').catch((err) => { console.error(err); return null; });
     const res = await attempt(() => api('GET', `/api/food/history?end=${todayStr()}&days=${TREND_FETCH_DAYS}`));
+    life = await lifeP;
     if (closed || t !== token) return;
     if (!res) {
       body.innerHTML = `
@@ -646,6 +655,12 @@ function openTrendsSheet() {
         <div class="food-stat"><strong class="num${s.unlogged ? ' muted' : ''}">${s.unlogged}</strong><span>Not logged</span></div>
         <div class="food-stat"><strong class="num">${s.streak}${s.streakCapped ? '+' : ''}</strong><span>Streak</span></div>
       </div>
+      ${life?.entries ? `
+        <div class="food-life">
+          <span class="food-life-art" aria-hidden="true">⛽</span>
+          <span class="grow"><strong class="num">${kcal(life.calories)}</strong> kcal eaten in your lifetime<span class="small muted">
+            ${esc(`${life.days.toLocaleString()} logged ${life.days === 1 ? 'day' : 'days'} since ${parseDate(life.since).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} · ${fmtNum(life.protein / 1000)} kg of protein`)}</span></span>
+        </div>` : ''}
       <p class="food-trend-note">Day counts are out of the last ${n} days. ${goal > 0 ? `On target = within ±${ON_TARGET_BAND * 100}% of ${kcal(goal)} kcal; fasted days count as under. ` : ''}Averages leave out fasted and unlogged days. Streak = days in a row logged or fasted.</p>`;
 
     wireTrendChart(days);
@@ -989,6 +1004,18 @@ function afterSave(sheet, message) {
   fun('food', { date: state.date });
 }
 
+/** Undo on the toast after a one-tap log: remove just those entries, and give a fasted day its mark back. */
+async function undoLog(entries, wasFasted) {
+  const ok = await attempt(async () => {
+    for (const e of entries) await api('DELETE', `/api/food/${e.id}`);
+    // Refused when something else was logged on that day meanwhile, and then it is no fasted day anyway.
+    if (wasFasted) await api('PUT', `/api/food/day/${entries[0].date}`, { fasted: true }).catch(() => {});
+    return true;
+  });
+  if (ok) toast('Undone');
+  if (alive()) refresh();
+}
+
 /* ---------- Recent chips: re-log without the AI ---------- */
 
 async function relog(idx, btn) {
@@ -1000,11 +1027,12 @@ async function relog(idx, btn) {
   u.relogging.add(key);
   btn.disabled = true;
   const meal = defaultMeal();
+  const wasFasted = Boolean(u.day?.fasted);
   const res = await saveItems([toItem(item)], meal, 'relog');
   u.relogging.delete(key);
   btn.disabled = false;
   if (!res) return;
-  toast(`Logged ${item.name} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(item.calories)} kcal`);
+  toast(`Logged ${item.name} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(item.calories)} kcal`, { undo: () => undoLog(res.entries, wasFasted) });
   refresh();
   fun('food', { date: state.date, from: btn });
 }
@@ -1018,12 +1046,13 @@ async function logFavorite(id, btn) {
   u.favBusy.add(id);
   btn.disabled = true;
   const meal = defaultMeal();
+  const wasFasted = Boolean(u.day?.fasted);
   const res = await attempt(() => api('POST', `/api/food/favorites/${id}/log`, { date: state.date, meal }));
   u.favBusy.delete(id);
   btn.disabled = false;
   if (!res) return;
   const n = fav.items.length;
-  toast(`Logged ${fav.name}${n > 1 ? ` (${n})` : ''} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(fav.calories)} kcal`);
+  toast(`Logged ${fav.name}${n > 1 ? ` (${n})` : ''} to ${MEAL_LABEL[meal].toLowerCase()} · ${kcal(fav.calories)} kcal`, { undo: () => undoLog(res.entries, wasFasted) });
   refresh();
   fun('food', { date: state.date, from: btn });
 }
@@ -1278,11 +1307,12 @@ function openManualSheet() {
     <button class="btn btn-primary btn-block" type="button" data-save>Log it</button>
     <p class="small muted">Your numbers are remembered, so the AI uses them next time.</p>`);
   wireMealChips(sheet);
+  const form = wireFoodForm(sheet);
   $('[data-usuals]', sheet).onclick = () => manage('mem');
   const saveBtn = $('[data-save]', sheet);
   saveBtn.onclick = async () => {
     if (saving) return;
-    const fields = readFoodFields(sheet);
+    const fields = form.read();
     if (!fields) return;
     saving = true;
     busyButton(saveBtn, 'Saving...');
@@ -1298,10 +1328,11 @@ const SOURCE_LABEL = { ai: 'Estimated by AI', barcode: 'From barcode', manual: '
 
 function openEditSheet(entry) {
   let busy = false;
-  const extras = [];
-  if (SOURCE_LABEL[entry.source]) extras.push(SOURCE_LABEL[entry.source]);
-  if (Number(entry.fiber) > 0) extras.push(`Fibre ${grams(entry.fiber)} g`);
-  if (Number(entry.sugar) > 0) extras.push(`Sugar ${grams(entry.sugar)} g`);
+  const extras = (n) => [
+    SOURCE_LABEL[entry.source] || '',
+    Number(n.fiber) > 0 ? `Fibre ${grams(n.fiber)} g` : '',
+    Number(n.sugar) > 0 ? `Sugar ${grams(n.sugar)} g` : '',
+  ].filter(Boolean).join(' · ');
 
   const sheet = openSheet(`
     <div class="food-sheet-head">
@@ -1320,12 +1351,13 @@ function openEditSheet(entry) {
         <span class="subtitle">Health note</span>
         <p class="small">${esc(entry.health_note)}</p>
       </div>` : ''}
-    ${extras.length ? `<p class="small muted">${esc(extras.join(' · '))}</p>` : ''}
+    <p class="small muted" data-extras>${esc(extras(entry))}</p>
     <div class="row">
       <button class="btn btn-danger" type="button" data-del>Delete</button>
       <button class="btn btn-primary grow" type="button" data-save>Save</button>
     </div>`, { onClose: closePhotoViewer });
   wireMealChips(sheet);
+  const form = wireFoodForm(sheet, entry, { onScale: (n) => { $('[data-extras]', sheet).textContent = extras(n); } });
   const saveBtn = $('[data-save]', sheet);
   const delBtn = $('[data-del]', sheet);
   const photoBtn = $('[data-photo-open]', sheet);
@@ -1334,11 +1366,12 @@ function openEditSheet(entry) {
 
   saveBtn.onclick = async () => {
     if (busy) return;
-    const fields = readFoodFields(sheet);
+    const fields = form.read();
     if (!fields) return;
     fields.meal = readMeal(sheet);
     const patch = {};
     for (const [k, v] of Object.entries(fields)) {
+      if (v === null) continue;
       const before = entry[k] ?? (typeof v === 'number' ? 0 : '');
       if (typeof v === 'number' ? Number(before) !== v : String(before) !== v) patch[k] = v;
     }

@@ -83,6 +83,8 @@ export async function renderNotify(box) {
         ${toggle('meals', 'Meals not logged', 'meals_time')}
         ${toggle('gym', 'Workouts, if 3+ days ago', 'gym_time')}
         ${toggle('away', 'App not opened for 3+ days')}
+        ${toggle('fast', 'Fast reached its target')}
+        ${toggle('rest', 'Rest over, when the app is not on screen')}
         <div class="dl-grid"><button class="btn" data-test>Send a test</button><button class="btn" data-off>Turn off</button></div>`}
       </div>
     </details>`;

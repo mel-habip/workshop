@@ -1,6 +1,7 @@
 // Shared bits of the food screens: constants, icons, formatters, item normalising and the food fields form.
 // Everything from the user, the AI or Open Food Facts goes through esc() before it reaches innerHTML.
 import { esc, $, $$, toast, fmtNum, healthClass } from '../core.js';
+import { parseAmount, formatAmount, fmtGrams, withGrams, stepAmount, compareAmounts, tidyAmount, scaleNutrients } from './amount.js';
 
 export const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
 export const MEAL_LABEL = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snack' };
@@ -12,6 +13,7 @@ export const ICON = {
   camera: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6H7l1.6-2h6.8L17 6h1.5A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.5"/></svg>',
   gallery: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-5 3.5 3.5L16 13l5 5"/></svg>',
   barcode: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10.5 8v8M14 8v8M17 8v8"/></svg>',
+  minus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>',
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   plate: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/></svg>',
@@ -72,15 +74,6 @@ export function toItem(src) {
   };
 }
 
-/** "2 scoops" -> { n: 2, rest: "scoops" } (leading number only), else null. */
-export function parseQty(q) {
-  const s = String(q || '').trim().toLowerCase().replace(/½/g, '.5').replace(/¼/g, '.25').replace(/¾/g, '.75');
-  const m = /^(\d+(?:[.,]\d+)?|\d+\/\d+|\.\d+)\s*(.*)$/.exec(s);
-  if (!m) return null;
-  const n = m[1].includes('/') ? Number(m[1].split('/')[0]) / Number(m[1].split('/')[1]) : Number(m[1].replace(',', '.'));
-  return Number.isFinite(n) && n > 0 ? { n, rest: m[2].replace(/s\b/g, '').replace(/\s+/g, ' ').trim() } : null;
-}
-
 export function mealChipsHtml(selected) {
   return `
     <div class="food-meals" role="group" aria-label="Meal">
@@ -122,9 +115,19 @@ export function foodFieldsHtml(v = {}) {
     <label class="field"><span>Name</span>
       <input class="input" data-f="name" type="text" maxlength="120" autocapitalize="sentences" placeholder="e.g. Chicken wrap" value="${esc(v.name ?? '')}">
     </label>
-    <label class="field"><span>Quantity</span>
-      <input class="input" data-f="quantity" type="text" maxlength="60" placeholder="e.g. 1 wrap, 200 g" value="${esc(v.quantity ?? '')}">
-    </label>
+    <div class="food-amount-fields">
+      <div class="field grow"><span>Amount</span>
+        <div class="food-amount-in">
+          <button class="btn btn-icon" type="button" data-amt="-1" aria-label="Less">${ICON.minus}</button>
+          <input class="input" data-f="quantity" type="text" maxlength="60" placeholder="e.g. 1 wrap, 200 g" aria-label="Amount" value="${esc(v.quantity ?? '')}">
+          <button class="btn btn-icon" type="button" data-amt="1" aria-label="More">${ICON.plus}</button>
+        </div>
+      </div>
+      <label class="field food-weight-field" data-weight-field hidden><span data-weight-label>Weight g</span>
+        <input class="input num" data-weight type="text" inputmode="decimal" autocomplete="off">
+      </label>
+    </div>
+    <p class="small muted" data-amount-hint hidden></p>
     <div class="food-fields-grid">
       ${NUM_FIELDS.map(([k, label, mode, dot]) => `
         <label class="field"><span>${dot ? `<i class="food-dot food-dot-${dot}"></i>` : ''}${label}</span>
@@ -133,8 +136,110 @@ export function foodFieldsHtml(v = {}) {
     </div>`;
 }
 
+/** A typed positive number (comma decimals allowed), or null. */
+export function typedNumber(v) {
+  const n = Number(String(v).trim().replace(',', '.'));
+  return Number.isFinite(n) && n > 0 && n <= 20000 ? n : null;
+}
+
+/**
+ * Make the nutrition in a food form follow its amount: the - / + buttons, the weight, or a typed amount.
+ * Numbers Mel types himself become the new starting point. `v` is the food being edited ({} for a new one).
+ * onScale(nutrients) runs after each change. Returns { read } = the validated fields plus fibre and sugar.
+ */
+export function wireFoodForm(root, v = {}, { onScale } = {}) {
+  const field = (k) => $(`[data-f="${k}"]`, root);
+  const qty = field('quantity');
+  const weight = $('[data-weight]', root);
+  const hint = $('[data-amount-hint]', root);
+  let base = { calories: v.calories, protein: v.protein, carbs: v.carbs, fat: v.fat, fiber: v.fiber ?? null, sugar: v.sugar ?? null };
+  let k = 1; // the form shows base x k
+  let amt = parseAmount(qty.value);
+  let ref = { text: qty.value.trim(), k: 1 }; // the last settled amount, which typed text is compared with
+  const hasNumbers = () => NUM_FIELDS.some(([key]) => Number(base[key]) > 0);
+
+  function showWeight() {
+    const show = amt.g != null && !amt.pure;
+    $('[data-weight-field]', root).hidden = !show;
+    if (!show) return;
+    $('[data-weight-label]', root).textContent = `Weight ${amt.ml ? 'ml' : 'g'}`;
+    if (document.activeElement !== weight) weight.value = fmtGrams(amt.g);
+  }
+  function showNumbers() {
+    if (!hasNumbers()) return;
+    const now = scaleNutrients(base, k);
+    for (const [key] of NUM_FIELDS) field(key).value = key === 'calories' ? String(now.calories) : grams(now[key] ?? 0);
+    onScale?.(now);
+  }
+  function say(text) { hint.textContent = text; hint.hidden = !text; }
+  /** The amount was changed with a button or the weight field. */
+  function settle(next, factor) {
+    amt = next;
+    k *= factor;
+    qty.value = formatAmount(amt);
+    ref = { text: qty.value, k };
+    say('');
+    showWeight();
+    showNumbers();
+  }
+  /** Finish a typed amount: "3" becomes "3 eggs (150 g)". */
+  function commit() {
+    const text = tidyAmount(qty.value, ref.text);
+    if (text === ref.text) return;
+    qty.value = text;
+    amt = parseAmount(text);
+    ref = { text, k };
+    showWeight();
+  }
+
+  for (const b of $$('[data-amt]', root)) {
+    b.onclick = () => {
+      commit();
+      const next = stepAmount(amt, Number(b.dataset.amt));
+      settle(next, next.n / amt.n);
+    };
+  }
+  weight.oninput = () => {
+    const g = typedNumber(weight.value);
+    if (g && amt.g) settle(withGrams(amt, g), g / amt.g);
+  };
+  weight.onblur = showWeight;
+  weight.onfocus = () => weight.select?.();
+  qty.oninput = () => {
+    const text = qty.value.trim();
+    const c = text && text !== ref.text ? compareAmounts(ref.text, text) : { k: 1 };
+    k = ref.k * (c ? c.k : 1);
+    amt = parseAmount(text);
+    showWeight();
+    showNumbers();
+    say(!c && hasNumbers() ? 'Can\'t tell how that compares, so check the numbers below.' : '');
+  };
+  qty.onblur = commit;
+  for (const [key] of NUM_FIELDS) {
+    field(key).oninput = () => {
+      const now = scaleNutrients(base, k);
+      for (const [f] of NUM_FIELDS) now[f] = typedNumber(field(f).value) ?? 0;
+      base = now;
+      k = 1;
+      ref = { ...ref, k: 1 };
+      say('');
+    };
+  }
+  showWeight();
+
+  return {
+    read() {
+      commit();
+      const out = readFoodFields(root);
+      if (!out) return null;
+      const { fiber, sugar } = scaleNutrients(base, k);
+      return { ...out, fiber, sugar };
+    },
+  };
+}
+
 /** Read and validate the shared fields inside `root`. Returns null (after a toast) when something is wrong. */
-export function readFoodFields(root) {
+function readFoodFields(root) {
   const input = (k) => $(`[data-f="${k}"]`, root);
   const name = input('name').value.trim();
   if (!name) {

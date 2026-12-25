@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.DATA_DIR = mkdtempSync(path.join(os.tmpdir(), 'workshop-notify-'));
-const { due, localAt } = await import('../server/notify.js');
+const { due, fastDue, localAt, registerNotifyRoutes } = await import('../server/notify.js');
 const { encrypt, newVapidKeys, vapidHeader } = await import('../server/push.js');
 
 let n = 0;
@@ -103,6 +103,51 @@ check('away: replaces the others and backs off', () => {
   }
   assert.deepEqual(days, [3, 7, 14, 28, 42, 56]);
 });
+
+check('fast: once when the target is reached, up to 2 hours late', () => {
+  const fast = { id: 7, started_at: '2026-12-23 00:00:00', goal_hours: 16 };
+  const at = (time, f = {}, eaten = false, sent = {}, p = {}) =>
+    fastDue({ ...fast, ...f }, eaten, { ...prefs, fast: true, ...p }, sent, Date.parse(`2026-12-23T${time}:00Z`))?.payload.title ?? '';
+  assert.equal(at('15:59'), '');
+  assert.match(at('16:00'), /16 hours: target reached/);
+  assert.match(at('17:59'), /16 hours/);
+  assert.equal(at('18:00'), '');
+  assert.equal(at('16:01', {}, false, { fast: '7:16' }), '', 'once');
+  assert.match(at('18:00', { goal_hours: 18 }, false, { fast: '7:16' }), /18 hours/, 'a new target counts');
+  assert.equal(at('16:00', { goal_hours: null }), '');
+  assert.equal(at('16:00', {}, true), '', 'food was logged');
+  assert.equal(at('16:00', {}, false, {}, { fast: false }), '');
+  assert.equal(fastDue(null, false, prefs, {}), null);
+});
+
+// The rest alert, with a phone key pair and a stand-in for the push service.
+const pushes = [];
+globalThis.fetch = async (url, o) => { pushes.push({ at: Date.now(), ttl: o.headers.TTL }); return new Response('', { status: 201 }); };
+const routes = new Map();
+class HttpError extends Error {}
+registerNotifyRoutes((m, p, fn) => routes.set(`${m} ${p}`, fn), { HttpError, bad: (m) => new HttpError(m), obj: (v) => v });
+const rest = (body) => routes.get('PUT /api/notify/rest')({ body }).planned;
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+assert.equal(rest({ seconds: 0.1 }), false, 'nothing without a phone');
+const phoneKey = createECDH('prime256v1');
+routes.get('POST /api/notify/subscribe')({ body: { tz: 'UTC', subscription: {
+  endpoint: 'https://push.example/x', keys: { p256dh: phoneKey.generateKeys('base64url'), auth: randomBytes(16).toString('base64url') },
+} } });
+assert.equal(rest({ seconds: 0.1, label: 'Next: Row', workout_id: 3 }), true);
+rest({ seconds: 0.3 }); // +15 s: replaces the first one
+await wait(200);
+assert.equal(pushes.length, 0);
+await wait(300);
+assert.deepEqual(pushes.map((p) => p.ttl), ['60']);
+rest({ seconds: 0.1 });
+rest({ seconds: null }); // Skip
+await wait(250);
+assert.equal(pushes.length, 1);
+assert.throws(() => rest({ seconds: 99999 }), HttpError);
+routes.get('PUT /api/notify/prefs')({ body: { rest: false } });
+assert.equal(rest({ seconds: 0.1 }), false, 'switched off');
+n++;
+console.log('ok  rest: one alert at the end, moved by +15 s, cancelled by Skip');
 
 console.log(`${n} checks passed`);
 process.exit(0);

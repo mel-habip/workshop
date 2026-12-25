@@ -186,4 +186,12 @@ assert.equal(weightStep('Lateral Raise', 6), 1);
 assert.equal(weightStep('Bench Press', 80, [75, 77.5, 78.75, 80]), 1.25);
 assert.equal(weightStep('Bench Press', 80, [75, 80]), 2.5); // last jump bigger than default: keep default
 n += 8;
+
+// --- pounds: stored kg in, pound steps and text out, kg fill back
+const KG = 0.45359237;
+const lbSess = (date, lb, reps) => sess(date, [S(lb * KG, reps), S(lb * KG, reps)]);
+t('lb: bench 135 twice -> 140', { kind: 'strength', name: 'Bench Press', unit: 'lb', today: '2026-12-17', sessions: [lbSess('2026-12-08', 135, 8), lbSess('2026-12-12', 135, 8)] },
+  (o) => { assert.match(o.text, /^Try 140 /); assert.equal(o.fill.weight, Math.round(140 * KG * 10000) / 10000); });
+t('lb: squat jumps 10', { kind: 'strength', name: 'Squat', unit: 'lb', today: '2026-12-17', sessions: [lbSess('2026-12-08', 225, 5), lbSess('2026-12-12', 225, 5)] },
+  (o) => assert.match(o.text, /^Try 235 /));
 console.log(`\n${n} checks passed`);

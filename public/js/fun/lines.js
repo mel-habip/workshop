@@ -3,6 +3,8 @@
 // localStorage), so even daily moments take weeks to cycle. {placeholders} are filled from data.
 // Rule for new copy: playful, a bit silly, never shaming. Mel is the only reader.
 
+import { gymUnit, gymW } from '../core.js';
+
 export const LINES = {
   first_meal: [
     'First bite of the day, logged. The tracker is awake now too.',
@@ -76,6 +78,24 @@ export const LINES = {
     'You did not eat today and the app is somehow proud of you for that. What a world.',
     'Fasted. Somewhere, a buffet felt a sudden chill.',
     'Day off for the cutlery. They have unionised and they thank you.',
+  ],
+  fast_done: [
+    '{time} without food. The kitchen has been formally reopened.',
+    '{time}. Your fork has returned from its holiday, tanned and relaxed.',
+    'Timer stopped at {time}. The first bite is going to be cinematic.',
+    '{time} on the clock. The toaster stood by you the whole time.',
+    'And that is {time}. Somewhere, a fridge light flickers with hope.',
+  ],
+  fast_goal: [
+    '{time}, target {goal} h. Called it, did it.',
+    'Target {goal} h, reached: {time}. Suspiciously punctual.',
+    '{goal} h was the plan and {time} was the result. Smooth.',
+    'Target reached at {goal} h, then {time} in total. The kitchen salutes you.',
+  ],
+  fast_best: [
+    '{time}. The old best was {prev}. It has been moved to the museum.',
+    'New longest fast: {time}, up from {prev}. The snack drawer did not see it coming.',
+    '{time}! Previous best: {prev}. Go and enjoy a proper meal.',
   ],
   recap_target: [
     'Yesterday you landed right on your calorie goal. Sniper energy.',
@@ -251,7 +271,8 @@ export function line(kind, data = {}) {
 const fmt = (n, digits = 0) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: 0 });
 const nice = (n) => (n >= 100 ? fmt(n) : n >= 10 ? fmt(n, 1) : fmt(n, 2));
 export function fmtKg(kg) {
-  return kg >= 10000 ? `${fmt(kg / 1000, 1)} t` : `${fmt(kg)} kg`;
+  if (gymUnit() === 'kg' && kg >= 10000) return `${fmt(kg / 1000, 1)} t`;
+  return `${fmt(gymW(kg))} ${gymUnit()}`;
 }
 export function fmtDur(sec) {
   if (sec == null) return 'no time at all';
@@ -280,6 +301,7 @@ export function facts(t) {
   if (t.calories > 1000) out.push(`You have logged the energy of ${fmt(t.calories / 780)} beef burritos. Not all of them were burritos.`);
   if (t.protein > 100) out.push(`${fmt(t.protein)} g of protein logged. That is about ${fmt(t.protein / 6)} eggs worth. Chickens are nervous.`);
   if (t.entries > 10) out.push(`You have told a computer what you ate ${fmt(t.entries)} times. It has never once judged you.`);
+  if (t.fast_hours > 24) out.push(`${fmt(t.fast_hours)} hours of fasting in total. The kitchen has had ${nice(t.fast_hours / 24)} full days off.`);
   if (t.fasts > 0) out.push(`${t.fasts} fasted day${t.fasts === 1 ? '' : 's'}: roughly ${t.fasts * 3} meals politely declined.`);
   if (t.gym_hours > 1) out.push(`${fmt(t.gym_hours, 1)} hours in the gym. Enough time to watch the extended Lord of the Rings trilogy ${nice(t.gym_hours / 11.4)} times.`);
   if (t.prs > 0) out.push(`${t.prs} personal records. Your past self has lost every single argument.`);

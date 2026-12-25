@@ -116,6 +116,16 @@
 .fun-xp { height: 7px; margin: 3px 0 1px; }
 .fun-xp > i { background: linear-gradient(90deg, var(--accent), #6ee7b7); }
 
+.fun-life { display: flex; flex-direction: column; gap: var(--s2); }
+.fun-life-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--s2); }
+.fun-life-main strong { font-size: 26px; line-height: 1.1; letter-spacing: -0.02em; }
+.fun-life-main span { font-size: 13px; color: var(--muted); }
+.fun-life-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); }
+.fun-life-cell { min-width: 0; display: flex; flex-direction: column; }
+.fun-life-cell strong { font-size: 15px; line-height: 1.2; white-space: nowrap; }
+.fun-life-cell small { font-size: 11px; font-weight: 600; color: var(--muted); }
+.fun-life-cell span { font-size: 11px; color: var(--muted); }
+
 .fun-rhythm { display: flex; flex-direction: column; gap: var(--s1); }
 .fun-rhythm-row { display: grid; grid-template-columns: 78px 1fr 58px; align-items: center; gap: var(--s2); min-height: 26px; }
 .fun-rhythm-label { font-size: 13px; font-weight: 600; white-space: nowrap; }
@@ -167,6 +177,9 @@
 .fun-pips { display: flex; gap: 3px; height: 5px; }
 .fun-pips i { width: 5px; height: 5px; border-radius: 50%; background: var(--surface-2); }
 .fun-pips i.on { background: var(--c); }
+/* Long ladders: a thin segmented bar instead of dots. */
+.fun-pips.many { width: 62px; gap: 1.5px; align-items: center; }
+.fun-pips.many i { flex: 1; width: auto; height: 4px; border-radius: 1px; }
 .fun-coin-prog { width: 40px; height: 4px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
 .fun-coin-prog i { display: block; height: 100%; background: var(--muted); border-radius: inherit; }
 
@@ -184,6 +197,7 @@
 .fun-badge-name { font-size: 21px; font-weight: 800; letter-spacing: -0.01em; }
 .fun-flavour { font-size: 15px; line-height: 1.4; font-style: italic; color: var(--text); }
 .fun-tiers { display: flex; gap: var(--s1); }
+.fun-tiers.many { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); }
 .fun-tier {
   flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 2px;
   border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);

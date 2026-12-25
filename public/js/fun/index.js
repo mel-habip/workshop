@@ -1,10 +1,10 @@
 // Gamification entry point. Screens call it through `fun(event, ...args)` in core.js (a lazy import that
 // never throws), so removing this folder only needs those one-line hooks deleted.
 // Events:  boot · food {date} · fast {date, fasted} · pr {name, text, el} · finish {workoutId} · weight
-//          foodScreen root · gymScreen view
+//          fastEnd {id} · foodScreen root · gymScreen view
 // The server decides what was earned (POST /api/fun/check); this module only presents it.
 // Console helpers for testing: window.__fun (see the bottom of this file).
-import { api, esc, $, todayStr, navigate } from '../core.js';
+import { api, esc, $, todayStr, navigate, getSettings } from '../core.js';
 import { burst, cheer, calm, setCalm, clearCheers } from './celebrate.js';
 import { line, tagline, fmtKg, fmtDur, pianos } from './lines.js';
 import * as whimsy from './whimsy.js';
@@ -19,6 +19,7 @@ const tz = () => new Date().getTimezoneOffset();
 /** Ask the server what is new after an action and present it. Calls run one at a time. */
 function check(after, extra = {}, opts = {}) {
   const run = async () => {
+    await getSettings(); // cards show weights in the gym unit
     const res = await api('POST', '/api/fun/check', { today: todayStr(), tz: tz(), after, ...extra });
     last = res;
     present(res, opts);
@@ -33,11 +34,11 @@ const refresh = (after = 'mark') => check(after);
 /* ---------- presenting moments and badges ---------- */
 
 const MOMENT_ART = {
-  first_meal: '🍳', protein: '🥩', healthy: '🥦', fast: '🌙', recap: '☀️', week: '📊', finish: '🏁', nth: '🎖️',
+  first_meal: '🍳', protein: '🥩', healthy: '🥦', fast: '🌙', fast_done: '🌙', fast_best: '🏔️', recap: '☀️', week: '📊', finish: '🏁', nth: '🎖️',
   goal: '🎯', over: '🚀', best_week: '🐘', level: '⬆️', food_nth: '📒',
 };
 const MOMENT_EMOJI = {
-  protein: ['🥩', '🍗', '🥚'], healthy: ['🥦', '🥕', '🍎'], fast: ['🌙', '✨'], finish: ['💪', '🏋️'], nth: ['🎖️', '🎉'],
+  protein: ['🥩', '🍗', '🥚'], healthy: ['🥦', '🥕', '🍎'], fast: ['🌙', '✨'], fast_done: ['🌙', '✨'], fast_best: ['🏔️', '🌙', '⭐'], finish: ['💪', '🏋️'], nth: ['🎖️', '🎉'],
   goal: ['🎯', '💪', '⭐'], over: ['🚀'], best_week: ['🐘', '💪'], level: ['⬆️', '⭐', '✨'], food_nth: ['📒', '🍽️'],
 };
 
@@ -48,6 +49,8 @@ function momentCard(m) {
     case 'protein': return { title: 'Protein goal hit', text: line('protein', d) };
     case 'healthy': return { title: 'Healthy day', text: line('healthy', d) };
     case 'fast': return { title: 'Fasted day', text: line('fast', d) };
+    case 'fast_done': return { title: d.goal ? 'Fasting target reached' : 'Fast complete', text: line(d.goal ? 'fast_goal' : 'fast_done', { ...d, time: fmtDur(d.s) }) };
+    case 'fast_best': return { title: 'Longest fast yet', text: line('fast_best', { time: fmtDur(d.s), prev: fmtDur(d.prev) }) };
     case 'recap': return { title: 'Yesterday', text: line(`recap_${d.kind}`, d), art: d.kind === 'fast' ? '🌙' : d.kind === 'protein' ? '🥩' : '🎯' };
     case 'week': return { title: 'Last week', text: line('week', { ...d, fastBit: d.fasts ? `, plus ${d.fasts} fast${d.fasts === 1 ? '' : 's'}` : '' }) };
     case 'finish': {
@@ -146,6 +149,11 @@ const handlers = {
 
   async fast({ date, fasted } = {}) {
     await check('fast', { date, fasted });
+  },
+
+  /** A timed fast was ended (or a past one logged). */
+  async fastEnd({ id } = {}) {
+    await check('fast', { fast_id: id });
   },
 
   async pr({ name, text, el } = {}) {

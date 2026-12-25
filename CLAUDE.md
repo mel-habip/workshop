@@ -39,12 +39,14 @@ A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicate
 server/index.js      HTTP server: static files + JSON API router (the contract below)
 server/food.js       Food API handlers (entries, analysis, food memory, favourites, barcode, history);
                      index.js calls registerFoodRoutes(route, helpers)
+server/fasting.js    Fast timer API, and fastSpans(): stretches without food, from timed fasts and marked days
 server/gym.js        Gym API handlers (exercises, workouts, sets, routines, PRs, overview, body weight);
                      index.js calls registerGymRoutes(route, helpers), which also registers gym-ai.js
 server/gym-ai.js     Gym AI (on tap only): parse spoken/typed sets, Coach review (8-week digest), routine drafts
 server/progression.js  Progression rules (no AI, pure functions; the rules are documented at the top of the file)
 server/db.js         Schema + in-place migrations, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
 server/ai.js         analyzeFood({text, image, answers, usuals}) -> { items, questions }; records token cost in ai_usage; enforces the monthly budget
+server/update.js     The "Update now" button: leaves a request file for systemd, reads the updater's status (see "Update button")
 server/admin.js      Settings-tab backend: usage analytics, data overview, daily backups, exports, clean-up, about
 server/assistant.js  Pip, the chat assistant: persona (top of file), data digest, pattern detection, tools (read + log),
                      undo, memory notes, weekly recap; registerAssistantRoutes(route, helpers)
@@ -62,8 +64,12 @@ public/css/food.css, gym.css   Feature-specific styles only
 public/js/core.js    Shared helpers (api, esc, toast, sheets, dates, settings cache)
 public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
+public/js/food/amount.js   Reads, scales and compares food amounts (pure functions, imported by the server too)
+public/js/gym/plates.js    Plate calculator maths in the gym unit (pure functions); plate-sheet.js is its sheet
+public/js/gym/superset.js  Superset grouping, moving and rest rules (pure functions, imported by the server too)
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
-                     fixes, "your usual" tags, clarifying questions), favorites.js (favourites, Quick log manage sheet)
+                     fixes, "your usual" tags, clarifying questions), favorites.js (favourites, Quick log manage sheet),
+                     fasting.js (fast timer card, Fasting sheet, stages and their copy)
 public/js/gym/       Gym screens: home.js, workout.js, exercises.js (library + one exercise), routines.js,
                      rest.js (rest timer bar), charts.js (inline SVG), common.js (formatting, time, picker),
                      voice.js ("Say sets" + past-workout logging with the review sheet), coach.js (Coach sheet).
@@ -131,9 +137,23 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-23: v0.3.0. Home-screen name is "Mel's Workshop" (manifest `short_name`). Phone notifications (see "Notifications").
   Tested with `scripts/test-notify.mjs` and end to end in Chromium with a stand-in push service. **Not tested:** delivery through
   Google's real push service, and how it looks on the phone.
-- Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
-  plate calculator, rest-timer notification while the app is in the background (the vibration only
-  fires while the page is open; a timer that ended during sleep is cleared silently on return).
+- 2026-12-24: v0.4.0. Gym and body weight units. Checked against a scratch server with a fake model (no API key): settings,
+  logging and editing in lb, the unit switch, hints, Say sets parse, routine draft, Pip logging, plate badge, screens at
+  360 px. **Not tried:** how the real model handles the changed parse / Pip instructions.
+- 2026-12-24: v0.5.0. Longer badge ladders (up to 10 tiers, 70 badges), lifetime calories (Trends sheet and Trophies), and the fast timer.
+  Checked with `scripts/test-fasting.mjs` and in headless Chromium at 360 px, on demo data and on a database from v0.4.0.
+  **Not tried:** a real phone. There is no notification when a fast reaches its target.
+- 2026-12-25: v0.6.0. Barbell plate calculator (weights icon on barbell lifts in a workout, and in every strength exercise's menu; bar and
+  available plates are remembered on the phone per unit). Food amounts drive the nutrition (- / + and weight on every food in the review sheet, same in the edit form; see
+  "Food amounts"), the AI splits a plate into its parts with a weight each, and supersets (see "Supersets"). Checked with
+  `scripts/test-amounts.mjs` and in headless Chromium at 360 px on a database from v0.5.0, with a stand-in for the AI.
+  **Not tried:** how the real model follows the new plate / weight instructions (no API key on the dev machine), a real phone.
+- 2026-12-25, also v0.6.0: fast-target and rest-timer notifications, Undo on the toast after "log again" / a favourite
+  (`toast(message, { undo })`), photo backups, and the "Update now" button. Checked with `scripts/test-notify.mjs`, `scripts/test-admin.mjs`,
+  headless Chromium at 360 px, and `update.sh` run against a scratch git repo with stand-ins for npm, systemctl and curl (new version, broken
+  version, no internet, npm failure). **Not tried:** the updater under real systemd and SELinux, notifications on a real phone (how late a rest
+  alert arrives when the phone sleeps). Mel accepted that anyone on the Tailscale network can start an update without the Fedora password.
+- Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
 
@@ -144,20 +164,26 @@ rules are at the top of `server/notify.js`; `due()` is pure and covered by `node
 
 - Web Push through the browser's push service (needs internet on the laptop and the phone, not Tailscale; opening the app does need
   Tailscale). The content is encrypted; Google sees only that a message was sent.
+- Two alerts that are not reminders (sent while the app is in use too): a running fast reaching its target (`fastDue`, once per fast and target,
+  up to 2 h late, not when food was logged since) and the end of a gym rest. The phone plans the rest alert with `PUT /api/notify/rest` on start and
+  +15 s, and cancels it on Skip; the server keeps it in memory. `sw.js` does not show it while the app is on screen.
 - Tables: `push_subscriptions`, `notify_state` (`vapid` = server key pair, `prefs`, `tz`, `last_open` ms, `enabled` date, `sent`).
   Changing the `vapid` key invalidates every subscription.
-- `GET /api/notify` -> `{ public_key, prefs: { badges, meals, gym, away, meals_time, gym_time }, devices }`; `PUT /api/notify/prefs` any subset
+- `GET /api/notify` -> `{ public_key, prefs: { badges, meals, gym, away, fast, rest, meals_time, gym_time }, devices }`; `PUT /api/notify/prefs` any subset
   (times `HH:MM`, 22:00 at the latest); `POST /api/notify/subscribe` `{ subscription, tz }`; `POST /api/notify/unsubscribe` `{ endpoint }`;
-  `POST /api/notify/seen` `{ tz }` (every time the app comes to the front); `POST /api/notify/test`.
+  `POST /api/notify/seen` `{ tz }` (every time the app comes to the front); `POST /api/notify/test`;
+  `PUT /api/notify/rest` `{ seconds, label?, workout_id? }` (`seconds: null` cancels) -> `{ planned }`.
 - `sw.js` shows them. The "I'm fasting" button marks the day without opening the app.
 
 ## Dates and units
 
 - Dates are local calendar days as `YYYY-MM-DD` strings, always computed **on the phone** and sent to
   the server. The server never derives "today", except for reminders (`server/notify.js`), which use the phone's stored time zone.
-- Units are fixed: kilograms and kilometres (Mel's decision, 2026-12-17). There is no unit setting in the UI.
-  `GET /api/settings` still returns `weight_unit: "kg"` and `distance_unit: "km"` as constants so screens have one
-  place to read the labels from; `PUT` ignores them.
+- Weight units (Mel, 2026-12-24): gym weights (`weight_unit`, default `lb`) and body weight (`body_unit`, default
+  `kg`) are set separately in Settings -> Gym. **The database and every API field stay in kg**; pounds exist only where a
+  number is typed, spoken or shown (screens, Pip, gym AI prompts, hints, badges), converted with `public/js/units.js`
+  (imported by the server too). Never store or send pounds. CSV exports are kg. Food is grams, distance is km
+  (`distance_unit` is a constant).
 - Food macros are grams; calories are kcal.
 - Timestamps (`started_at`, `finished_at`, `created_at`) are stored and returned in UTC as SQLite's
   `YYYY-MM-DD HH:MM:SS` (what `datetime('now')` writes, no zone letter). Clients parse them as UTC
@@ -172,8 +198,8 @@ All JSON. Errors are `{ "error": "human readable message" }` with a 4xx/5xx stat
 shown to Mel as-is in a toast, so write it for a person.
 
 ### Settings and usage
-- `GET /api/settings` -> `{ goal_calories, goal_protein, goal_carbs, goal_fat, weekly_goal, rest_seconds, weight_unit, distance_unit }`
-  (`weekly_goal`: gym workouts per week, default 4, whole number 1-14; `rest_seconds`: default rest timer, default 90, 10-900)
+- `GET /api/settings` -> `{ goal_calories, goal_protein, goal_carbs, goal_fat, weekly_goal, rest_seconds, weight_unit, body_unit, distance_unit }`
+  (`weight_unit` / `body_unit`: `kg` or `lb`, see Dates and units; `weekly_goal`: gym workouts per week, default 4, whole number 1-14; `rest_seconds`: default rest timer, default 90, 10-900)
 - `PUT /api/settings` body: any subset of those keys -> the full settings object
 - `GET /api/status` -> `{ ai_ready: bool, model, usage: { year, calls, cost_usd } }` (usage for the current calendar year, UTC)
 - Settings also holds `ai_budget_month` (USD, default 0.80, 0-1000). `analyzeFood` (checked first, before the API-key check)
@@ -187,13 +213,24 @@ shown to Mel as-is in a toast, so write it for a person.
   polls it every 5 s only while that section is open; the section opens itself with a warning when `low`.
 - `PUT /api/admin/backup` -> `{ ok, name }` snapshot now; `GET /api/admin/backups` -> `{ backups: [{ name, bytes, at, kind }] }`.
   Backups are `VACUUM INTO` snapshots in `data/backups/workshop-YYYY-MM-DD.db` (server local date). The server checks at startup and every
-  30 min and writes today's if missing; keeps the newest 14 daily files (and 5 `...-preclean.db` safety copies). Database only, not photos.
+  30 min and writes today's if missing; keeps the newest 14 daily files (and 5 `...-preclean.db` safety copies).
+  Photos: one copy each in `data/backups/photos/`, a hard link, so it takes no space until the app deletes its own. A deleted photo goes for good once no daily
+  backup (or pre-clean copy younger than 14 days) mentions it. Same disk, so it does not survive a dead laptop.
   There is deliberately no restore in the app (README explains the manual restore).
 - `GET /api/export/food.csv | workouts.csv | bodyweight.csv | database` -> downloads (CSV is UTF-8 with BOM, CRLF, quoted, text starting with `= + - @` is prefixed with `'`).
   Handlers return `{ __raw: true, headers, body: Buffer }` for non-JSON responses; `index.js` sends them as-is.
 - `POST /api/admin/cleanup/preview` body `{ from, to, food?, workouts?, fasted? }` (dates `YYYY-MM-DD`, inclusive) -> counts
-  `{ food_entries, workouts, sets, fasted_days, photos }`. `POST /api/admin/cleanup` same body plus `confirm: "DELETE"` takes a
+  `{ food_entries, workouts, sets, fasted_days, timed_fasts, photos }`. `POST /api/admin/cleanup` same body plus `confirm: "DELETE"` takes a
   pre-cleanup backup, deletes, removes photo files no longer referenced, returns `{ ok, backup, deleted }`.
+
+### Update button (`server/update.js`)
+- `GET /api/admin/update` -> `{ version, available, state: idle | waiting | running | done | failed, message, at }`; `POST` starts an update (202; 409 while
+  one runs or where the updater is not installed, e.g. on Windows).
+- The app has no rights over its own code. `POST` only creates the empty file `data/update-request`. The systemd path unit
+  `mels-workshop-update.path` (written by `install_updater` in `scripts/fedora-common.sh`, run from `install.sh`) sees it and runs `update.sh` as root, which
+  deletes the file unread and reports in `/run/mels-workshop-update/status`. **Never let the app pass anything to it** (a branch, a version, a URL).
+- `update.sh` goes back to the previous commit when the new version does not start or npm fails.
+- Because there is no login, `index.js` refuses writes that a browser marks as coming from another website (`Sec-Fetch-Site: cross-site`).
 
 ### Food
 A food **item** (not yet saved): `{ name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note }`.
@@ -206,15 +243,15 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
 - `POST /api/food/analyze` body `{ text?, image?, answers? }` (`image` is a `data:image/jpeg;base64,...` URL; text with an
   image is Mel's description of the photo) -> `{ items: [item + { usual, memory_id? }], questions: [{ question, options }] }`.
   Does not save. `usual: true` means the item came from food memory (the server forces the remembered name and the
-  remembered numbers, scaled when the quantity parses with the same unit). `questions` (0-2, each with 2-4 short options)
+  remembered numbers, scaled when the amounts can be compared). `questions` (0-2, each with 2-4 short options)
   only for vague, calorie-dense input; the client re-runs once with `answers: [{ question, answer }]`, which never asks again.
 - `POST /api/food` body `{ date, meal, source, items: [item + { corrected? }], image? }` -> `{ entries: [entry] }`. `image` is the
   same data URL that was sent to analyze; it is stored once and every entry created by the call points at it. Deleting the
   last entry that uses a photo deletes the file. Saves with source `ai` or `manual` are remembered (see food memory below):
   `corrected: true` items (Mel fixed them in the review sheet) and manual entries overwrite the memory; accepted AI items only
   add a new row or bump the use count of an existing one.
-- `PATCH /api/food/:id` body: any subset of entry fields except id/created_at -> `entry + { remembered }`. Changing the name,
-  quantity or a nutrient stores the entry as a corrected memory (`remembered: true`).
+- `PATCH /api/food/:id` body: any subset of entry fields except id/created_at -> `entry + { remembered }`. A fix to the
+  name, the weight per piece or a nutrient is stored as a corrected memory (`remembered: true`); a bigger or smaller amount is not.
 - `DELETE /api/food/:id` -> `{ ok: true }`
 - `GET /api/food/recent` -> `{ items: [item] }` up to 15 distinct foods (by name+quantity), most recent first
 - `PUT /api/food/day/:date` body `{ fasted: bool }` -> `{ date, fasted }`. Marks a day as deliberately fasted (ate nothing).
@@ -222,8 +259,15 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
 - `GET /api/food/history?end=YYYY-MM-DD&days=7` -> `{ days: [{ date, entries, fasted, calories, protein, carbs, fat }] }` oldest first,
   zero-filled, `days` up to 366. `entries` is the number of entries that day. A day with `entries: 0` and `fasted: false` was
   simply not logged and must be left out of averages; a fasted day counts as a real 0 kcal day.
+- `GET /api/food/lifetime` -> `{ calories, protein, entries, days, since }` everything ever logged, added up (`since` = first date or null).
 - `GET /api/food/barcode/:code` -> `{ name, brand, serving_g, per100: { calories, protein, carbs, fat, fiber, sugar }, health_score, health_note }`
   or 404 when Open Food Facts has no such product. `serving_g` may be null.
+
+Food amounts (`public/js/food/amount.js`): `quantity` stays one text field, read as a count plus a total weight, e.g. `1 block (500 g)`,
+`2 large (100 g)`, `200 g`; the AI is told to always include the weight. Changing the count or the weight scales every nutrient.
+`isCorrection(before, after)` decides what is remembered: another weight for the same count ("1 block" is 100 g, not 500), a new name or
+numbers that do not follow the amount are Mel's fixes; just more or less of a food is not. A remembered "1 block" keeps Mel's weight when the
+AI guesses another one, unless Mel's text names the weight (`matchRemembered`).
 
 Food memory ("your usuals", table `food_memory`, one row per food key): `{ id, name, quantity, calories, protein, carbs, fat,
 fiber, sugar, health_score, health_note, source, times_used, last_used }`, `source` is `corrected` (Mel's numbers) or
@@ -241,8 +285,22 @@ never calls the AI.
 - `PATCH /api/food/favorites/:id` body any of `{ name, items }` -> `favorite`; `DELETE /api/food/favorites/:id` -> `{ ok: true }`
 - `POST /api/food/favorites/:id/log` body `{ date, meal }` -> 201 `{ entries: [entry], favorite }` (entries have source `relog`)
 
+### Fasting (`server/fasting.js`)
+A **fast**: `{ id, date, started_at, ended_at, goal_hours, duration_s }` (table `fasts`). `date` is the local day it started, `ended_at` and
+`duration_s` are null while it runs, `goal_hours` is Mel's target (1-72, or null). At most one runs at a time, fasts cannot overlap, 14 days at most.
+Mel asked for this with the Fastic app as inspiration: we use the ideas (timer, target, stages, history) with our own names, copy and look.
+- `GET /api/fasts?today=&tz=` (`tz` = `Date.getTimezoneOffset()`) -> `{ active, fasts: [newest 60], eaten, last_food, stats: { count, longest_s,
+  longest_start, longest_at_least, average_s, total_s, targets_hit } }`. `eaten`: food (15+ kcal) logged 2+ hours after the running fast started; the
+  client offers to end the fast there and never ends it by itself. `average_s` is over the last 10.
+- `POST /api/fasts` body `{ date, started_at, goal_hours?, ended_at?, days? }` -> 201 fast. Without `ended_at` the timer starts (409 if one is running).
+- `PATCH /api/fasts/:id` any of the same keys -> fast. Ending = sending `ended_at`. `DELETE /api/fasts/:id` -> `{ ok: true }`.
+- `days`: the local days completely inside the fast, worked out by the phone. They become fasted days unless food was logged; the marks a fast
+  added (`fasts.marked`) go away with it, marks made by hand stay.
+- The longest fast joins touching or overlapping stretches of timed fasts and marked days (a marked day = 24 hours, so `longest_at_least`).
+- A running fast silences the meal reminder (for 3 days at most, then the timer looks forgotten). Clean-up of fasts deletes finished ones too.
+
 ### Gym
-Units are kg and km. Progression hints are plain rules (no AI). The AI is used only by `/api/gym/parse`, `POST /api/gym/coach`
+API weights are kg (see Dates and units), distances km. Progression hints are plain rules (no AI). The AI is used only by `/api/gym/parse`, `POST /api/gym/coach`
 and `/api/routines/draft` (all in `server/gym-ai.js`, all on a tap, all through `askModel` and its monthly budget guard).
 
 An **exercise**: `{ id, name, muscle, kind, note, rest_seconds, archived }` where `kind` is `strength | cardio`, `note` is a
@@ -272,7 +330,7 @@ A **workout**: `{ id, date, name, notes, started_at, finished_at, routine_id, du
   logged sets as the plan. `name` defaults to the routine's / repeated workout's name. `started_at` is now.
   For logging a past workout in one go, the body may also carry `started_at`, `finished_at` (ISO with zone, finish >= start) and
   `sets: [{ exercise_id, weight?, reps?, minutes?, distance?, warmup? }]` (1-100; strength needs reps, cardio minutes or distance).
-- `GET /api/workouts/:id` -> `{ workout, exercises: [{ exercise_id, position, plan, name, muscle, kind, note, rest_seconds, archived }],
+- `GET /api/workouts/:id` -> `{ workout, exercises: [{ exercise_id, position, plan, superset, name, muscle, kind, note, rest_seconds, archived }],
   sets: [set + pr + { exercise_name, exercise_kind, exercise_muscle }] }`. `exercises` is the display order; `plan` is the list of
   planned sets or null (the client then plans from last time's sets). Sets are in the order logged.
 - `PATCH /api/workouts/:id` body any of `{ name, notes, date, started_at, finished_at, finished }` -> `workout`.
@@ -283,7 +341,8 @@ A **workout**: `{ id, date, name, notes, started_at, finished_at, routine_id, du
   previous: { id, date, name, duration_s, sets, exercises, volume, distance } | null }`. `previous` is the latest earlier workout with sets
   and the same `routine_id` or the same name.
 - `POST /api/workouts/:id/exercises` body `{ exercise_id }` -> the workout exercise row (201 new, 200 if it was already there)
-- `PUT /api/workouts/:id/exercises` body `{ exercise_ids: [id] }` (all of them, new order) -> `{ exercises: [...] }`
+- `PUT /api/workouts/:id/exercises` body `{ exercise_ids: [id], supersets?: [[id, id]] }` (all of them, new order; `supersets` replaces the
+  grouping, left out = keep it) -> `{ exercises: [...] }`
 - `DELETE /api/workouts/:id/exercises/:exerciseId` -> `{ ok: true, workout_prs }` removes the exercise and its sets from the workout
 - `POST /api/workouts/:id/sets` body `{ exercise_id, weight?, reps?, minutes?, distance?, warmup? }` -> `set + { pr, workout_prs }`
   (adds the exercise to the workout's list if missing)
@@ -306,9 +365,14 @@ Gym AI (`server/gym-ai.js`; 429/503 errors from the budget guard / missing key p
 - `POST /api/routines/draft` body `{ text, today }` -> `{ routines: [{ name, note, exercises: [{ exercise_id | null, name, muscle,
   kind, is_new, sets: [planned set] }] }], note }`. Saves nothing; the client saves through `POST /api/routines` after review.
 
+Supersets: exercises of a workout or routine carry `superset`, a number shared by neighbours done back to back, or null (column `superset` on
+`workout_exercises` / `routine_exercises`). Always read and written through `tidySupersets` (a group is 2+ neighbours, numbered 1, 2...), so
+removing a member never leaves a stale group. They carry over from routine to workout, on Repeat, and when saving a routine. In a workout the rest
+timer starts only when the round is done (longest rest of the group) and the screen moves to the next exercise; warm-ups rest as usual.
+
 Routines (a saved list of exercises with planned sets):
-- `GET /api/routines` -> `{ routines: [{ id, name, position, created_at, last_date, times_done, exercises: [{ exercise_id, name, muscle, kind, archived, sets: [planned set] }] }] }`
-- `POST /api/routines` body `{ name, workout_id? , exercises?: [{ exercise_id, sets }] }` -> `routine` (409 on a duplicate name).
+- `GET /api/routines` -> `{ routines: [{ id, name, position, created_at, last_date, times_done, exercises: [{ exercise_id, name, muscle, kind, archived, superset, sets: [planned set] }] }] }`
+- `POST /api/routines` body `{ name, workout_id? , exercises?: [{ exercise_id, sets, superset? }] }` -> `routine` (409 on a duplicate name).
   With `workout_id` the routine copies that workout's exercises in order with its logged sets as targets, and the workout gets the
   new `routine_id` if it had none.
 - `PATCH /api/routines/:id` body any of `{ name, exercises }` (`exercises` replaces the whole list) -> `routine`
@@ -322,7 +386,7 @@ Overview and body weight:
   sets this week. `recent_prs`: up to 5 PR sets from the last 30 days, newest per exercise, `set + pr + { date, exercise_name, exercise_kind }`.
   `next_routine`: `{ id, name, last_date, exercise_count }` the routine done least recently (never-done first), or null.
 - `GET /api/bodyweight` -> `{ entries: [{ date, kg }] }` newest first, up to 1000 (one value per day)
-- `PUT /api/bodyweight/:date` body `{ kg }` -> `{ date, kg }` creates or replaces that day (20-400 kg, stored to 0.1)
+- `PUT /api/bodyweight/:date` body `{ kg }` -> `{ date, kg }` creates or replaces that day (20-400 kg, stored to 4 decimals so pounds convert back exactly)
 - `DELETE /api/bodyweight/:date` -> `{ ok: true }`
 
 ### Assistant (Pip, `server/assistant.js`)
@@ -350,7 +414,7 @@ How it works:
   last 12 turns (1,500 chars each) and a system note with Mel's local time. Tool results are not stored; a later turn sees a system note
   naming the tools and actions behind each earlier reply.
 - Read tools: `food_log`, `daily_totals`, `workouts`, `exercise_history`. Write tools: `log_food` (source `ai`), `log_sets` (reuses that
-  day's latest workout or creates one; lb -> kg rounded to 0.5, miles -> km), `log_body_weight` (refuses a day that already has a value),
+  day's latest workout or creates one; lb -> kg, miles -> km; an unnamed unit means the setting), `log_body_weight` (refuses a day that already has a value),
   `mark_fasted`, `remember`, `forget`. **Pip only adds; it never edits or deletes data** (it points Mel to the screen instead). Implausible
   values come back from the tool as a question for Mel unless `confirmed`. At most 6 model calls per message, and the same write twice in
   one message is refused.
@@ -390,12 +454,14 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
 - **Server, `server/fun.js`.** Everything is derived from real data on each request; only what cannot be derived is
   stored. Tables (created at import, additive): `fun_badges(badge, tier, earned_at, seen, quiet)` (one row per earned
   tier) and `fun_state(key, value JSON)` (`init`, `since`, `tz`, `level`, `moments` = celebration keys already shown,
-  `marks`/`counts` = client-reported toy events). 64 badges in `BADGES` (food, fasting, gym, body weight, general, and a
-  set of secret ones with riddles), each with tiers (Bronze..Unobtainium or a custom `ladder`), emoji art and flavour
+  `marks`/`counts` = client-reported toy events). 70 badges in `BADGES` (food, fasting, gym, body weight, general, and a
+  set of secret ones with riddles), each with up to 10 tiers (Bronze..Unobtainium, or its own `tierNames`; colours are `TIER_COLORS` in `celebrate.js`), emoji art and flavour
   text. First run awards everything already earned **quietly** (one "you already had N" card). XP comes from real
   activity plus badge XP; level titles live in `LEVEL_TITLES`. "Rhythm" = 12-week dots for gym (weeks meeting the
-  weekly goal), food (5+ days logged or fasted) and fasting (any fast); runs only count weeks.
-- **API.** `POST /api/fun/check` body `{ today, tz, after: open|food|fast|pr|finish|weight, date?, workout_id? }` ->
+  weekly goal), food (5+ days logged or fasted) and fasting (a fasted day or a timed fast of 16+ h); runs only count weeks.
+- **Changing ladders.** Earned tiers are stored by position: only add tiers at the end of a ladder, never insert, remove or change earlier ones, and give
+  `lb` ladders the same length. "The Long Quiet" (longest fast) stops at 72 hours on purpose: do not reward longer fasts.
+- **API.** `POST /api/fun/check` body `{ today, tz, after: open|food|fast|pr|finish|weight, date?, workout_id?, fast_id? }` ->
   `{ retro, badges, moments, level, quick, marks, counts, since }` (awards new badges; `moments` are one-off celebrations
   such as protein goal hit, weekly goal hit, workout finished, recap of yesterday/last week, level-up; each fires once).
   `GET /api/fun/trophies?today=` -> everything the trophy screen shows. `GET /api/fun/state?today=` -> small summary
@@ -406,7 +472,7 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
   date/season taglines, "useless but true" stats), `whimsy.js` (rare random events, seasonal touches, small toys),
   `trophies.js` (the `#trophies` screen: level orb, rhythm, stats, badge grid, badge sheet), `extras.js` (misc. extras).
 - **Hooks in other screens** are one line each via `fun(event, ...)` exported from `core.js` (lazy-imports the module,
-  never throws): `food.js` (`foodScreen`, `food` after save / log again, `fast`), `gym/workout.js` (`pr` replaces the old
+  never throws): `food.js` (`foodScreen`, `food` after save / log again, `fast`), `food/fasting.js` (`fastEnd`), `gym/workout.js` (`pr` replaces the old
   PR toast, `finish` after the summary opens), `gym/home.js` (`gymScreen` adds the level chip, `weight`), `main.js` (`boot`).
   Entry points to the trophy screen: the small level line at the bottom of Food and the trophy chip in the Gym header.
 - **Calm mode:** `prefers-reduced-motion` or `localStorage['fun.calm'] = '1'` (sets `html.fun-calm`): no confetti or

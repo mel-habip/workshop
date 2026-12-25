@@ -1,8 +1,8 @@
 // Workout screen (#workout/ID): exercise cards with logged sets, planned "ghost" sets, PR badges,
-// warm-ups, rest timer, workout clock, time editing, routines and the finish summary.
+// warm-ups, supersets, rest timer, workout clock, time editing, routines and the finish summary.
 import {
   api, esc, $, $$, toast, attempt, openSheet, closeSheet, confirmSheet,
-  todayStr, toDateStr, fmtDate, fmtNum, getSettings, navigate, fun,
+  todayStr, toDateStr, fmtDate, fmtNum, getSettings, navigate, fun, gymUnit, gymW, gymKg,
 } from '../core.js';
 import {
   ICON, REST_CHOICES, num, plural, setVolume, fmtVol, setText, prText, prBadge, backHeader,
@@ -10,6 +10,9 @@ import {
 } from './common.js';
 import { startRest, stopRest } from './rest.js';
 import { openVoiceLog } from './voice.js';
+import { openPlateSheet } from './plate-sheet.js';
+import { isBarLift } from './plates.js';
+import { tidySupersets, moveInList, setGroup, supersetLabels, afterSet, blockAt } from './superset.js';
 import { MIC_ICON } from '../dictate.js';
 
 export async function renderWorkout(view, params) {
@@ -20,7 +23,7 @@ export async function renderWorkout(view, params) {
   const st = {
     id, view, settings,
     workout: data.workout,
-    exercises: data.exercises || [], // [{exercise_id, position, plan, name, muscle, kind, note, rest_seconds}]
+    exercises: data.exercises || [], // [{exercise_id, position, plan, superset, name, muscle, kind, note, rest_seconds}]
     sets: data.sets || [],
     last: new Map(), // exercise_id -> {workout, sets} from the previous time
     hints: new Map(), // exercise_id -> progression hint {type, text, fill} (server rules, no AI)
@@ -55,7 +58,7 @@ function summaryText(st) {
   const total = st.exercises.length;
   const exText = isOpen(st) && done < total ? `${done} of ${plural(total, 'exercise')}` : plural(done, 'exercise');
   const parts = [exText, plural(working.length, 'set')];
-  if (vol) parts.push(`${fmtVol(vol)} kg`);
+  if (vol) parts.push(`${fmtVol(vol)} ${gymUnit()}`);
   if (km) parts.push(`${fmtNum(km, 2)} km`);
   if (prs) parts.push(plural(prs, 'PR'));
   return parts.join(' · ');
@@ -102,6 +105,7 @@ function build(st) {
   const cards = $('[data-cards]', view);
   // A finished workout only shows what was actually done (planned-but-skipped exercises come back on reopen).
   for (const we of st.exercises) if (edit || setsOf(st, we.exercise_id).length) cards.append(buildCard(st, we));
+  paintSupersets(st);
   updateSummary(st);
 
   const nameEl = $('[data-name]', view);
@@ -153,7 +157,9 @@ function buildCard(st, we) {
   card.className = `card g-card${open ? '' : ' done'}`;
   card.dataset.ex = exId;
   card.innerHTML = `
+    <div class="g-ss-head small" data-ss-head hidden></div>
     <div class="g-card-head">
+      <span class="g-ss-tag num" data-ss hidden></span>
       <a class="g-ex-name grow" href="#exercise/${exId}">${esc(we.name)}</a>
       ${we.muscle ? `<span class="g-muscle">${esc(we.muscle)}</span>` : ''}
       <button class="btn btn-ghost btn-icon g-card-menu" data-card-menu aria-label="Options for ${esc(we.name)}">${ICON.more}</button>
@@ -166,10 +172,11 @@ function buildCard(st, we) {
       <div class="g-add">
         <div class="g-fields">
           ${cardio ? field('minutes', 'min', 'decimal', 1) + field('distance', 'km', 'decimal', 0.5)
-                   : field('weight', 'kg', 'decimal', 2.5) + field('reps', 'reps', 'numeric', 1)}
+                   : field('weight', gymUnit(), 'decimal', gymUnit() === 'lb' ? 5 : 2.5) + field('reps', 'reps', 'numeric', 1)}
         </div>
         <div class="g-add-row">
           <button class="chip g-warm" data-warm aria-pressed="false" title="Mark as warm-up">Warm-up</button>
+          ${!cardio && isBarLift(we.name) ? `<button class="btn btn-icon" data-plates aria-label="Which plates to load">${ICON.plates}</button>` : ''}
           <button class="btn btn-primary grow g-add-btn" data-addset>Add set</button>
         </div>
       </div>` : ''}`;
@@ -191,6 +198,8 @@ function buildCard(st, we) {
   }
   const warm = $('[data-warm]', card);
   if (warm) warm.onclick = () => { setWarm(card, warm.getAttribute('aria-pressed') !== 'true'); card._touched = true; };
+  const plates = $('[data-plates]', card);
+  if (plates) plates.onclick = () => showPlates(st, exId);
   const addBtn = $('[data-addset]', card);
   if (addBtn) addBtn.onclick = () => addFromInputs(st, exId, card);
 
@@ -204,6 +213,99 @@ function buildCard(st, we) {
     prefill(st, exId, false);
   });
   return card;
+}
+
+/* ---------- supersets ---------- */
+
+/** Label the cards of each superset (A1, A2) and tie them together visually. */
+function paintSupersets(st) {
+  const shown = tidySupersets(st.exercises.filter((x) => cardOf(st, x.exercise_id)));
+  const labels = supersetLabels(shown);
+  shown.forEach((x, i) => {
+    const card = cardOf(st, x.exercise_id);
+    const [a, b] = blockAt(shown, i);
+    const on = x.superset != null;
+    card.classList.toggle('g-ss', on);
+    card.classList.toggle('g-ss-more', on && i < b - 1);
+    const tag = $('[data-ss]', card);
+    tag.hidden = !on;
+    tag.textContent = labels[i] || '';
+    const head = $('[data-ss-head]', card);
+    head.hidden = !on || i !== a;
+    head.textContent = on ? `Superset ${labels[a][0]} · ${isOpen(st) ? 'rest after each round' : plural(b - a, 'exercise')}` : '';
+  });
+}
+
+/** Save a new order / grouping, then repaint. `list` is st.exercises rearranged. */
+async function saveOrder(st, list) {
+  const groups = new Map();
+  for (const x of list) if (x.superset != null) groups.set(x.superset, [...(groups.get(x.superset) || []), x.exercise_id]);
+  const res = await attempt(() => api('PUT', `/api/workouts/${st.id}/exercises`, {
+    exercise_ids: list.map((x) => x.exercise_id), supersets: [...groups.values()],
+  }));
+  if (!res) return false;
+  const saved = new Map(res.exercises.map((x) => [x.exercise_id, x]));
+  st.exercises = list.map((x) => Object.assign(weOf(st, x.exercise_id), { superset: saved.get(x.exercise_id)?.superset ?? null }));
+  const box = $('[data-cards]', st.view);
+  for (const x of st.exercises) { const card = cardOf(st, x.exercise_id); if (card) box.append(card); }
+  paintSupersets(st);
+  return true;
+}
+
+function openSupersetSheet(st, exId) {
+  const we = weOf(st, exId);
+  const chosen = new Set(we.superset == null ? [] : st.exercises.filter((x) => x.superset === we.superset && x !== we).map((x) => x.exercise_id));
+  const was = chosen.size > 0;
+  const others = st.exercises.filter((x) => x !== we);
+  const sheet = openSheet(`
+    <h2 class="g-sheet-title">Superset with ${esc(we.name)}</h2>
+    <p class="muted small">Pick what you do back to back with it. The rest timer waits until the round is done.</p>
+    ${others.length ? `<div class="row wrap g-tight">
+      ${others.map((x) => `<button class="chip${chosen.has(x.exercise_id) ? ' active' : ''}" data-pick="${x.exercise_id}" aria-pressed="${chosen.has(x.exercise_id)}">${esc(x.name)}</button>`).join('')}
+    </div>` : '<p class="small">Add another exercise to this workout first.</p>'}
+    <div class="row">
+      <button class="btn grow" data-cancel>Cancel</button>
+      <button class="btn btn-primary grow" data-save></button>
+    </div>`);
+  const save = $('[data-save]', sheet);
+  const paint = () => {
+    save.disabled = !chosen.size && !was;
+    save.textContent = was && !chosen.size ? 'Take it out' : 'Save superset';
+  };
+  paint();
+  for (const b of $$('[data-pick]', sheet)) {
+    b.onclick = () => {
+      const id = Number(b.dataset.pick);
+      if (!chosen.delete(id)) chosen.add(id);
+      b.classList.toggle('active', chosen.has(id));
+      b.setAttribute('aria-pressed', String(chosen.has(id)));
+      paint();
+    };
+  }
+  $('[data-cancel]', sheet).onclick = closeSheet;
+  save.onclick = async () => {
+    save.disabled = true;
+    if (!(await saveOrder(st, setGroup(st.exercises, [exId, ...chosen])))) { paint(); return; }
+    closeSheet();
+    cardOf(st, exId)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
+}
+
+/** After a working set in a superset: on to the next exercise. Returns the afterSet() answer, or null outside one. */
+function continueSuperset(st, exId) {
+  const done = (x) => setsOf(st, x.exercise_id).filter((s) => !s.warmup).length;
+  const left = (x) => {
+    const plan = x.plan?.length ? x.plan : st.last.get(x.exercise_id)?.sets || [];
+    return plan.length ? plan.filter((s) => !s.warmup).length - done(x) : null;
+  };
+  const step = afterSet(st.exercises, exId, done, left);
+  const card = step?.next && step.next.exercise_id !== exId ? cardOf(st, step.next.exercise_id) : null;
+  if (card) {
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    card.classList.add('g-up-next');
+    setTimeout(() => card.classList.remove('g-up-next'), 1600);
+  }
+  return step;
 }
 
 /* ---------- progression hints (rules on the server, no AI) ---------- */
@@ -326,11 +428,21 @@ function renderSets(st, exId) {
   }
 }
 
+/** Plate calculator for the weight now in the inputs. */
+function showPlates(st, exId) {
+  const input = $('[data-in="weight"]', cardOf(st, exId));
+  openPlateSheet({
+    weight: num(input?.value) || null,
+    title: weOf(st, exId).name,
+    onUse: input && ((w) => { input.value = fmtNum(w, 2); cardOf(st, exId)._touched = true; }),
+  });
+}
+
 function fillInputs(card, we, src) {
   const keys = we.kind === 'cardio' ? ['minutes', 'distance'] : ['weight', 'reps'];
   for (const k of keys) {
     const input = $(`[data-in="${k}"]`, card);
-    if (input) input.value = src[k] == null ? '' : fmtNum(src[k], 2);
+    if (input) input.value = src[k] == null ? '' : fmtNum(k === 'weight' ? gymW(src[k]) : src[k], 2);
   }
   setWarm(card, Boolean(src.warmup));
 }
@@ -358,8 +470,8 @@ function paintLast(st, exId) {
   const working = data.sets.filter((s) => !s.warmup);
   const warm = data.sets.length - working.length;
   const el = $('[data-last]', card);
-  const kg = we.kind !== 'cardio' && working.some((s) => s.weight) ? ' kg' : '';
-  el.textContent = `Last · ${fmtDate(data.workout.date)}: ${working.map((s) => setText(s, we.kind)).join(', ')}${kg}${warm ? ` (+${warm} W)` : ''}`;
+  const unit = we.kind !== 'cardio' && working.some((s) => s.weight) ? ` ${gymUnit()}` : '';
+  el.textContent = `Last · ${fmtDate(data.workout.date)}: ${working.map((s) => setText(s, we.kind)).join(', ')}${unit}${warm ? ` (+${warm} W)` : ''}`;
   el.hidden = false;
 }
 
@@ -390,7 +502,7 @@ function readInputs(card, we) {
   const weight = num($('[data-in="weight"]', card).value);
   if (!reps || Number.isNaN(reps) || reps <= 0) throw new Error('Enter the reps first.');
   if (Number.isNaN(weight)) throw new Error('Weight is not a number.');
-  return { weight, reps: Math.round(reps), warmup };
+  return { weight: gymKg(weight), reps: Math.round(reps), warmup };
 }
 
 function addFromInputs(st, exId, card) {
@@ -418,7 +530,12 @@ async function logSet(st, exId, body, btn) {
   const flash = $('[data-addset]', card);
   if (flash) { flash.classList.add('g-flash'); setTimeout(() => flash.classList.remove('g-flash'), 300); }
   if (set.pr?.length) fun('pr', { name: we.name, text: prText(set.pr), el: flash }); // celebration card replaces the old toast
-  if (isOpen(st)) startRest(we.rest_seconds || st.settings.rest_seconds || 90, we.name, `#workout/${st.id}`);
+  if (!isOpen(st)) return;
+  const restOf = (x) => x.rest_seconds || st.settings.rest_seconds || 90;
+  const step = set.warmup ? null : continueSuperset(st, exId);
+  if (step && !step.rest) { stopRest(); return; } // mid-round: straight on to the next exercise
+  const seconds = step ? Math.max(...st.exercises.filter((x) => x.superset === we.superset).map(restOf)) : restOf(we);
+  startRest(seconds, step?.next ? `Next: ${step.next.name}` : we.name, `#workout/${st.id}`);
 }
 
 /* ---------- set edit sheet ---------- */
@@ -429,14 +546,15 @@ function openSetSheet(st, setId) {
   const we = weOf(st, s.exercise_id);
   const cardio = we.kind === 'cardio';
   let warmup = Boolean(s.warmup);
+  const shown = (key, digits) => fmtNum(key === 'weight' ? gymW(s.weight) : s[key], digits);
   const input = (key, label, mode, digits) => `<label class="field"><span>${label}</span>
-    <input class="input g-input" data-e="${key}" inputmode="${mode}" value="${esc(fmtNum(s[key], digits))}"></label>`;
+    <input class="input g-input" data-e="${key}" inputmode="${mode}" value="${esc(shown(key, digits))}"></label>`;
   const sheet = openSheet(`
     <h2 class="g-sheet-title">${esc(we.name)}</h2>
     ${s.pr?.length ? `<div class="small">${prBadge(s.pr)} <span class="muted">${esc(prText(s.pr))}</span></div>` : ''}
     <div class="g-fields">
       ${cardio ? input('minutes', 'Minutes', 'decimal', 2) + input('distance', 'Distance (km)', 'decimal', 2)
-               : input('weight', 'Weight (kg)', 'decimal', 2) + input('reps', 'Reps', 'numeric', 0)}
+               : input('weight', `Weight (${gymUnit()})`, 'decimal', 2) + input('reps', 'Reps', 'numeric', 0)}
     </div>
     <button class="chip g-warm${warmup ? ' active' : ''}" data-warm aria-pressed="${warmup}">Warm-up set (not counted in volume, PRs or charts)</button>
     <div class="row">
@@ -459,6 +577,8 @@ function openSetSheet(st, setId) {
       const v = num(el.value);
       if (Number.isNaN(v)) return toast('Enter valid numbers.', { error: true });
       body[el.dataset.e] = el.dataset.e === 'reps' && v != null ? Math.round(v) : v;
+      // An untouched weight keeps its exact stored value rather than making a round trip through the gym unit.
+      if (el.dataset.e === 'weight') body.weight = el.value === shown('weight', 2) ? s.weight : gymKg(v);
     }
     if (cardio ? !body.minutes : !body.reps) return toast(cardio ? 'Minutes are required.' : 'Reps are required.', { error: true });
     e.currentTarget.disabled = true;
@@ -483,14 +603,17 @@ function openSetSheet(st, setId) {
 function openCardMenu(st, exId) {
   const we = weOf(st, exId);
   const idx = st.exercises.indexOf(we);
+  const inSuperset = we.superset != null;
   const count = setsOf(st, exId).length;
   const def = st.settings.rest_seconds || 90;
   const sheet = openSheet(`
     <h2 class="g-sheet-title">${esc(we.name)}</h2>
     <div class="row">
-      <button class="btn grow" data-move="-1" ${idx === 0 ? 'disabled' : ''}>${ICON.up} Move up</button>
-      <button class="btn grow" data-move="1" ${idx === st.exercises.length - 1 ? 'disabled' : ''}>${ICON.down} Move down</button>
+      <button class="btn grow" data-move="-1" ${moveInList(st.exercises, idx, -1) ? '' : 'disabled'}>${ICON.up} Move up</button>
+      <button class="btn grow" data-move="1" ${moveInList(st.exercises, idx, 1) ? '' : 'disabled'}>${ICON.down} Move down</button>
     </div>
+    ${canEdit(st) ? `<button class="btn btn-block g-add-ex" data-superset>${ICON.link} ${inSuperset ? 'Change superset' : 'Superset with...'}</button>` : ''}
+    ${we.kind === 'cardio' ? '' : `<button class="btn btn-block g-add-ex" data-plates-menu>${ICON.plates} Plate calculator</button>`}
     <div class="subtitle">Rest timer for this exercise</div>
     <div class="row wrap g-tight">
       <button class="chip${we.rest_seconds ? '' : ' active'}" data-rest="">Default (${def}s)</button>
@@ -505,6 +628,10 @@ function openCardMenu(st, exId) {
     </div>`);
 
   for (const b of $$('[data-move]', sheet)) b.onclick = () => { closeSheet(); moveExercise(st, exId, Number(b.dataset.move)); };
+  const pl = $('[data-plates-menu]', sheet);
+  if (pl) pl.onclick = () => showPlates(st, exId);
+  const ss = $('[data-superset]', sheet);
+  if (ss) ss.onclick = () => openSupersetSheet(st, exId);
   for (const b of $$('[data-rest]', sheet)) {
     b.onclick = async () => {
       const rest = b.dataset.rest ? Number(b.dataset.rest) : null;
@@ -532,24 +659,17 @@ function openCardMenu(st, exId) {
     const res = await attempt(() => api('DELETE', `/api/workouts/${st.id}/exercises/${exId}`));
     if (!res) return;
     st.sets = st.sets.filter((s) => s.exercise_id !== exId);
-    st.exercises = st.exercises.filter((x) => x.exercise_id !== exId);
+    st.exercises = tidySupersets(st.exercises.filter((x) => x.exercise_id !== exId));
     cardOf(st, exId)?.remove();
+    paintSupersets(st);
     applyPrs(st, res.workout_prs);
   };
 }
 
 async function moveExercise(st, exId, dir) {
-  const ids = st.exercises.map((x) => x.exercise_id);
-  const i = ids.indexOf(exId);
-  const j = i + dir;
-  if (j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]];
-  const res = await attempt(() => api('PUT', `/api/workouts/${st.id}/exercises`, { exercise_ids: ids }));
-  if (!res) return;
-  st.exercises = ids.map((id) => weOf(st, id));
-  const box = $('[data-cards]', st.view);
-  for (const id of ids) box.append(cardOf(st, id));
-  cardOf(st, exId).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const list = moveInList(st.exercises, st.exercises.findIndex((x) => x.exercise_id === exId), dir);
+  if (!list || !(await saveOrder(st, list))) return;
+  cardOf(st, exId)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 async function addExercise(st) {
@@ -736,7 +856,7 @@ function saveAsRoutine(st) {
 async function updateRoutine(st) {
   const exercises = st.exercises.map((we) => {
     const mine = setsOf(st, we.exercise_id);
-    return { exercise_id: we.exercise_id, sets: mine.length ? mine.map(planShape) : (we.plan || []) };
+    return { exercise_id: we.exercise_id, sets: mine.length ? mine.map(planShape) : (we.plan || []), superset: we.superset };
   });
   if (!(await confirmSheet('Replace the routine\'s exercises and targets with this workout\'s?', { confirmLabel: 'Update routine', danger: false }))) return;
   const r = await attempt(() => api('PATCH', `/api/routines/${st.workout.routine_id}`, { exercises }));
@@ -771,7 +891,7 @@ export async function openSummary(st, justFinished) {
     <div class="g-stats">
       ${stat('Duration', esc(fmtDur(s.duration_s) || '-'), p && delta(mins(s.duration_s), mins(p.duration_s), String, ' min', true))}
       ${showKm ? stat('Distance', `${esc(fmtNum(s.distance, 2))} km`, p && delta(s.distance, p.distance, (v) => fmtNum(v, 2), ' km'))
-               : stat('Volume', `${esc(fmtVol(s.volume))} kg`, p && delta(s.volume, p.volume, fmtVol, ' kg'))}
+               : stat('Volume', `${esc(fmtVol(s.volume))} ${gymUnit()}`, p && delta(s.volume, p.volume, fmtVol, ` ${gymUnit()}`))}
       ${stat('Sets', `${s.sets}${s.warmup_sets ? `<span class="muted small"> +${s.warmup_sets}W</span>` : ''}`, p && delta(s.sets, p.sets, String))}
       ${stat('Exercises', s.exercises, p && delta(s.exercises, p.exercises, String))}
     </div>

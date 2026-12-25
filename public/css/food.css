@@ -294,6 +294,61 @@
 .food-stat .is-fasted { color: var(--fast); }
 .food-trend-note { font-size: 11px; line-height: 1.35; color: var(--muted); }
 
+.food-life {
+  display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); font-size: 14px;
+  border-radius: 10px; background: var(--surface-2);
+}
+.food-life strong { font-size: 19px; }
+.food-life .small { display: block; }
+.food-life-art { font-size: 22px; }
+
+/* ---------- Fast timer (food/fasting.js) ---------- */
+.fast-card { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3); }
+.fast-main {
+  flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: var(--s3);
+  padding: 0; border: 0; background: none; text-align: left; cursor: pointer;
+}
+.fast-title { display: block; font-size: 15px; line-height: 1.2; }
+.fast-title.num { font-size: 20px; letter-spacing: -0.01em; }
+.fast-sub { display: block; }
+.fast-icon { width: 36px; font-size: 22px; text-align: center; }
+.fast-btn { flex: none; color: var(--fast); }
+.fast-ring { position: relative; flex: none; width: 44px; height: 44px; display: grid; place-items: center; font-size: 18px; }
+.fast-ring svg { position: absolute; inset: 0; fill: none; stroke: var(--surface-2); stroke-width: 4; }
+.fast-ring .on { stroke: var(--fast); stroke-linecap: round; }
+.fast-ring.is-big { width: 96px; height: 96px; font-size: 38px; }
+.fast-eaten {
+  flex-basis: 100%; display: flex; align-items: center; gap: var(--s1);
+  border-top: 1px solid var(--border); padding-top: var(--s1);
+}
+.fast-eaten .btn { flex: none; color: var(--fast); padding: 0 var(--s2); }
+
+.fast-sheet { display: flex; flex-direction: column; gap: var(--s4); }
+.fast-now { display: flex; align-items: center; gap: var(--s4); }
+.fast-clock { font-size: 32px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+.fast-record { color: var(--warn); font-weight: 600; }
+.fast-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s1); }
+.fast-stages-box summary { min-height: 36px; display: flex; align-items: center; cursor: pointer; }
+.fast-stages-box summary::after { content: '+'; margin-left: auto; font-size: 18px; }
+.fast-stages-box[open] summary::after { content: '–'; }
+.fast-stages { list-style: none; margin: 0 0 var(--s2); padding: 0; display: flex; flex-direction: column; }
+.fast-stages li { display: flex; align-items: center; gap: var(--s3); padding: 5px var(--s2); border-left: 2px solid var(--border); }
+.fast-stages strong { display: block; font-size: 14px; }
+.fast-stages .small { line-height: 1.3; }
+.fast-stages .num { flex: none; }
+.fast-stage-art { width: 24px; text-align: center; font-size: 18px; }
+.fast-stages .is-past { border-color: var(--fast); }
+.fast-stages .is-past > * { opacity: 0.6; }
+.fast-stages .is-now { border-color: var(--fast); border-radius: 0 10px 10px 0; background: color-mix(in srgb, var(--fast) 12%, var(--surface)); }
+.fast-row .grow { display: flex; flex-direction: column; gap: 5px; padding: 5px 0; }
+.fast-row-top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); }
+.fast-row-top strong { white-space: nowrap; }
+.fast-row .bar { height: 5px; }
+.fast-hit { color: var(--accent); }
+.fast-times { display: grid; gap: var(--s2); }
+.fast-goals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.fast-goals .chip { min-height: 44px; padding: 0; }
+
 /* ---------- Sheets ---------- */
 .food-sheet-title { font-size: 20px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 .food-sheet-head { display: flex; align-items: center; gap: var(--s3); }
@@ -305,9 +360,21 @@
 .food-review-thumb { width: 56px; height: 56px; flex: none; object-fit: cover; border-radius: 10px; }
 .food-review-src { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .food-review-list { display: flex; flex-direction: column; }
-.food-review-item { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) 0; border-bottom: 1px solid var(--border); }
+.food-review-item { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s1) var(--s2); padding: var(--s2) 0; border-bottom: 1px solid var(--border); }
 .food-review-item:first-child { padding-top: 0; }
-.food-review-item .btn-icon { margin: -6px -10px 0 0; }
+.food-review-rm { margin: -6px -10px 0 0; }
+/* How much of it: - count + and the weight, on every line of the review sheet */
+.food-amt { display: flex; align-items: center; gap: var(--s2); flex: 1 0 100%; min-width: 0; }
+.food-amt .btn-icon, .food-amount-in .btn-icon { flex: none; width: 44px; min-height: 44px; padding: 0; background: var(--surface-2); }
+.food-amt-n { min-width: 56px; text-align: center; font-weight: 600; overflow-wrap: anywhere; }
+.food-amt-weight { display: inline-flex; align-items: center; gap: 6px; }
+.food-amt-n ~ .food-amt-weight { margin-left: auto; }
+.food-amt-weight .input { width: 72px; min-height: 44px; padding: var(--s1) var(--s2); text-align: center; }
+.food-amount-fields { display: flex; gap: var(--s2); }
+.food-amount-in { display: flex; gap: var(--s1); }
+.food-amount-in .input { flex: 1 1 0; min-width: 0; padding-left: var(--s2); padding-right: var(--s2); }
+.food-weight-field { flex: none; width: 78px; }
+.food-weight-field .input { padding: var(--s2); text-align: center; }
 .food-review-line { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); min-width: 0; }
 .food-review-line .food-entry-name { min-width: 0; }
 .food-review-kcal { flex: none; white-space: nowrap; }

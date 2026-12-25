@@ -1,15 +1,21 @@
-// Phone notifications: badge unlocks and gentle reminders. No AI. Sending is in push.js.
+// Phone notifications: badge unlocks, gentle reminders, a fast reaching its target and the gym rest timer. No AI. Sending is in push.js.
 // index.js calls registerNotifyRoutes(route, helpers) and startReminders(); fun.js calls notifyBadges().
 //
 // Reminder rules (`due`, a pure function):
 //  - Meals: once a day at meals_time. Nothing logged and not marked as fasted, or food logged but no dinner.
-//    A fasted day is never bothered. The "I'm fasting" button on the notification marks the day.
+//    A fasted day is never bothered, nor is a running fast timer (a timer older than 3 days looks forgotten). The "I'm fasting" button on the notification marks the day.
 //  - Gym: at gym_time, only when the weekly goal is still open and the last workout was 3+ days ago; then at
 //    most every 3 days. Rest days are normal.
 //  - Away: app not opened for 3, 7, 14, 28, 42... days. It replaces the other two, so an unused app goes quiet.
 //  - A reminder is sent up to 2 hours late (laptop was off), never later, and not while the app is in use.
+// Not reminders, so also sent while the app is in use:
+//  - Fast (`fastDue`): once when a running fast reaches its target (again only if the target is changed), up to 2 hours late. Not
+//    when food was logged since the start: then the fast is over and the timer was forgotten.
+//  - Rest timer: the phone asks for it when a rest starts and cancels it on Skip. Kept in memory only. sw.js drops it when the app is
+//    on screen, where the timer bar already shows it.
 // This is the one place where the server works out the local day itself: the phone sends its time zone name.
 import { db, getSettings } from './db.js';
+import { activeFast, eatenSince } from './fasting.js';
 import { newVapidKeys, sendPush } from './push.js';
 
 db.exec(`
@@ -25,7 +31,7 @@ db.exec(`
   );
 `);
 
-const DEFAULT_PREFS = { badges: true, meals: true, gym: true, away: true, meals_time: '20:30', gym_time: '17:00' };
+const DEFAULT_PREFS = { badges: true, meals: true, gym: true, away: true, fast: true, rest: true, meals_time: '20:30', gym_time: '17:00' };
 const AWAY_TIME = '18:00';
 const LATE_MIN = 120;
 const IN_USE_MS = 10 * 60 * 1000;
@@ -111,6 +117,12 @@ const awayPayload = (days, streak) => ({
   body: `${days} days since you last opened it. ${streak > 0 ? `Your ${streak}-week gym streak is still here. ` : ''}Log one thing and you are back in.`,
 });
 
+const fastPayload = (hours) => ({
+  kind: 'fast', tag: 'fast', url: '/#food',
+  title: `🌙 ${hours} ${hours === 1 ? 'hour' : 'hours'}: target reached`,
+  body: 'Your fast is where you wanted it. End it when you eat.',
+});
+
 // ---------- when to say it ----------
 
 const awayStep = (days) => (days < 3 ? 0 : days < 7 ? 3 : days < 14 ? 7 : days - (days % 14));
@@ -141,6 +153,20 @@ export function due(now, prefs, facts, sent) {
   return out;
 }
 
+/** The fast alert: { payload, mark } when the running fast reached its target within the last 2 hours, else null. */
+export function fastDue(fast, eaten, prefs, sent, now = Date.now()) {
+  if (!fast?.goal_hours || !prefs.fast || eaten) return null;
+  const late = now - (Date.parse(`${fast.started_at.replace(' ', 'T')}Z`) + fast.goal_hours * 3600 * 1000);
+  const key = `${fast.id}:${fast.goal_hours}`;
+  if (late < 0 || late >= LATE_MIN * 60 * 1000 || sent.fast === key) return null;
+  return { payload: fastPayload(fast.goal_hours), mark: { fast: key } };
+}
+
+function fastRunning() {
+  const f = activeFast();
+  return Boolean(f) && Date.now() - Date.parse(`${f.started_at.replace(' ', 'T')}Z`) < 72 * 3600 * 1000;
+}
+
 function readFacts(date, tz) {
   const goal = getSettings().weekly_goal;
   const dates = db.prepare(
@@ -154,7 +180,7 @@ function readFacts(date, tz) {
   const food = db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(meal = 'dinner'), 0) AS dinner FROM food_entries WHERE date = ?`).get(date);
   return {
     meals: food.n, dinner: food.dinner > 0,
-    fasted: Boolean(db.prepare('SELECT 1 FROM fasted_days WHERE date = ?').get(date)),
+    fasted: Boolean(db.prepare('SELECT 1 FROM fasted_days WHERE date = ?').get(date)) || fastRunning(),
     goal, done: perWeek.get(week) || 0, streak, lastWorkout: dates.at(-1) ?? null,
     lastOpen: localAt(getState('last_open', Date.now()), tz).date,
     enabled: getState('enabled', date),
@@ -186,9 +212,15 @@ let busy = false;
 let retryAt = 0;
 async function tick() {
   if (busy || Date.now() < retryAt || !subscriptions().length) return;
-  if (Date.now() - getState('last_open', 0) < IN_USE_MS) return;
   busy = true;
   try {
+    const fast = activeFast();
+    const alert = fast && fastDue(fast, eatenSince(fast).length > 0, getPrefs(), getState('sent', {}));
+    if (alert) {
+      if (await sendAll(alert.payload, 2 * 3600)) setState('sent', { ...getState('sent', {}), ...alert.mark });
+      else retryAt = Date.now() + RETRY_MS;
+    }
+    if (Date.now() - getState('last_open', 0) < IN_USE_MS) return;
     const tz = getState('tz', 'UTC');
     const now = localAt(Date.now(), tz);
     for (const { payload, mark } of due(now, getPrefs(), readFacts(now.date, tz), getState('sent', {}))) {
@@ -201,6 +233,23 @@ async function tick() {
     busy = false;
   }
 }
+
+let restTimer = null;
+/** Alert when a gym rest ends, `seconds` from now; replaces the one before. null = cancel. */
+function planRest(seconds, label, url) {
+  clearTimeout(restTimer);
+  restTimer = null;
+  if (seconds == null || !getPrefs().rest || !subscriptions().length) return false;
+  restTimer = setTimeout(() => {
+    restTimer = null;
+    const payload = { kind: 'rest', tag: 'rest', title: '⏱️ Rest over', body: label, url };
+    // Useless a minute later, so the push service must not hold on to it.
+    sendAll(payload, 60).catch((err) => console.error('Rest alert failed:', err));
+  }, seconds * 1000);
+  restTimer.unref();
+  return true;
+}
+
 export function startReminders() {
   setInterval(tick, 60 * 1000).unref();
 }
@@ -251,6 +300,13 @@ export function registerNotifyRoutes(route, { HttpError, bad, obj }) {
 
   // The app calls this whenever it comes to the front: it drives the "away" reminder and keeps the time zone right.
   route('POST', '/api/notify/seen', ({ body }) => { seen(obj(body)); return { ok: true }; });
+
+  route('PUT', '/api/notify/rest', ({ body }) => {
+    const { seconds, label = '', workout_id: id = null } = obj(body);
+    if (seconds !== null && !(typeof seconds === 'number' && seconds > 0 && seconds <= 3600)) throw bad('seconds must be from 0 to 3600.');
+    if (typeof label !== 'string' || (id !== null && !Number.isInteger(id))) throw bad('The rest timer sent something unreadable.');
+    return { planned: planRest(seconds, label.slice(0, 80), id === null ? '/#gym' : `/#workout/${id}`) };
+  });
 
   route('POST', '/api/notify/test', async () => {
     if (!subscriptions().length) throw bad('Turn on notifications first.');

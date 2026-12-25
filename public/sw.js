@@ -44,15 +44,21 @@ const ICON = '/icons/curls-192.png';
 self.addEventListener('push', (event) => {
   let n = {};
   try { n = event.data.json(); } catch { /* shown with the fallback text: Chrome requires something visible */ }
-  event.waitUntil(self.registration.showNotification(n.title || "Mel's Workshop", {
+  event.waitUntil(show(n));
+});
+
+async function show(n) {
+  // The rest timer is already on screen while the app is open. (Chrome allows showing nothing only then.)
+  if (n.kind === 'rest' && (await self.clients.matchAll({ type: 'window' })).some((c) => c.visibilityState === 'visible')) return;
+  await self.registration.showNotification(n.title || "Mel's Workshop", {
     body: n.body || '',
     tag: n.tag || 'workshop',
     renotify: true, // a new one with the same tag replaces the old one but still alerts
     icon: ICON,
     data: { url: n.url || '/', date: n.date },
     actions: n.fast ? [{ action: 'fast', title: "I'm fasting" }] : [],
-  }));
-});
+  });
+}
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

@@ -1,4 +1,5 @@
 // Shared helpers for every screen. Screens import from here instead of re-implementing these.
+import { fromKg, toKg } from './units.js';
 
 /** Call the JSON API. Throws an Error whose message is safe to show to the user. */
 export async function api(method, path, body) {
@@ -60,12 +61,20 @@ export function fmtNum(n, digits = 1) {
 
 /* ---------- Toasts ---------- */
 
-export function toast(message, { error = false } = {}) {
+/** `undo`: adds an Undo button and keeps the toast up longer. */
+export function toast(message, { error = false, undo = null } = {}) {
   const el = document.createElement('div');
   el.className = `toast${error ? ' error' : ''}`;
   el.textContent = message;
+  if (undo) {
+    const b = document.createElement('button');
+    b.className = 'toast-undo';
+    b.textContent = 'Undo';
+    b.onclick = () => { el.remove(); undo(); };
+    el.append(b);
+  }
   $('#toast-root').append(el);
-  setTimeout(() => el.remove(), error ? 5000 : 2200);
+  setTimeout(() => el.remove(), undo ? 7000 : error ? 5000 : 2200);
 }
 /** Run an async action and show its error as a toast. Returns undefined on failure. */
 export async function attempt(fn) {
@@ -128,6 +137,16 @@ export async function updateSettings(patch) {
   settingsCache = await api('PUT', '/api/settings', patch);
   return settingsCache;
 }
+
+/* ---------- Weight units (stored and sent in kg; see units.js) ---------- */
+
+// main.js loads the settings before drawing a screen, so these are safe to call while rendering.
+export const gymUnit = () => settingsCache?.weight_unit || 'lb';
+export const bodyUnit = () => settingsCache?.body_unit || 'kg';
+export const gymW = (kg) => fromKg(kg, gymUnit()); // stored kg -> gym number
+export const gymKg = (v) => toKg(v, gymUnit());    // typed gym number -> kg
+export const bodyW = (kg) => fromKg(kg, bodyUnit());
+export const bodyKg = (v) => toKg(v, bodyUnit());
 
 /** Health score 1-10 -> badge class. */
 export function healthClass(score) {

@@ -5,7 +5,8 @@
 import { esc } from '../core.js';
 
 const COLORS = ['#34d399', '#60a5fa', '#fbbf24', '#f472b6', '#a78bfa', '#eceef2', '#fb923c'];
-export const TIER_COLORS = ['#d08a4c', '#c9d1dc', '#fbbf24', '#9be7f5', '#c084fc'];
+// Bronze, Silver, Gold, Platinum, Diamond, Mithril, Meteorite, Stardust, Antimatter, Unobtainium (names: server/fun.js).
+export const TIER_COLORS = ['#d08a4c', '#c9d1dc', '#fbbf24', '#9be7f5', '#5fa8ff', '#6ee7b7', '#ff8f5c', '#f9a8d4', '#ff5d73', '#c084fc'];
 
 /* ---------- reduced motion ---------- */
 
@@ -196,7 +197,7 @@ function pump() {
   const el = document.createElement('div');
   const level = c.level || 1;
   el.className = `fun-cheer l${level}${c.tier ? ' is-badge' : ''}`;
-  if (c.tier) el.style.setProperty('--tier', TIER_COLORS[Math.min(4, c.tier - 1)]);
+  if (c.tier) el.style.setProperty('--tier', TIER_COLORS[Math.min(TIER_COLORS.length, c.tier) - 1]);
   el.setAttribute('role', 'status');
   el.innerHTML = `
     <span class="fun-cheer-art">${esc(c.art || '🎉')}</span>

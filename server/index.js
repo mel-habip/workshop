@@ -4,8 +4,10 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, getSettings, saveSettings, DEFAULT_SETTINGS, photoDir } from './db.js';
+import { UNITS } from '../public/js/units.js';
 import { hasCredentials } from './ai.js';
 import { registerFoodRoutes } from './food.js';
+import { registerFastingRoutes } from './fasting.js';
 import { registerGymRoutes } from './gym.js';
 import { registerFunRoutes } from './fun.js';
 import { registerAdminRoutes, startBackups } from './admin.js';
@@ -63,7 +65,10 @@ const plain = (row) => (row ? { ...row } : row); // node:sqlite rows have a null
 function putSettings(body) {
   const patch = obj(body);
   for (const [k, v] of Object.entries(patch)) {
-    if (k in DEFAULT_SETTINGS) num(v, k);
+    if (typeof DEFAULT_SETTINGS[k] === 'number') num(v, k);
+  }
+  for (const k of ['weight_unit', 'body_unit']) {
+    if (k in patch && !UNITS.includes(patch[k])) throw bad('Weight unit must be kg or lb.');
   }
   if ('weekly_goal' in patch && (!Number.isInteger(patch.weekly_goal) || patch.weekly_goal < 1 || patch.weekly_goal > 14)) {
     throw bad('The weekly workout goal must be a whole number from 1 to 14.');
@@ -103,6 +108,7 @@ route('PUT', '/api/settings', ({ body }) => putSettings(body));
 route('GET', '/api/status', getStatus);
 
 registerFoodRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, str, obj, plain });
+registerFastingRoutes(route, { HttpError, bad, notFound, reqDate, reqId, obj });
 
 registerGymRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, optNum, str, obj, plain });
 registerFunRoutes(route, { bad, reqDate, obj });
@@ -141,6 +147,8 @@ async function handleApi(req, res, url) {
   if (!r) throw new HttpError(405, 'That method is not allowed here.');
   const m = r.re.exec(url.pathname);
   const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+  // There is no login, so another website open on the phone must not be able to change anything here.
+  if (req.method !== 'GET' && req.headers['sec-fetch-site'] === 'cross-site') throw new HttpError(403, 'Requests from other websites are not allowed.');
   const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : undefined;
   const result = await r.handler({ params, query: url.searchParams, body });
   // Handlers return data, or [status, data] for creates.

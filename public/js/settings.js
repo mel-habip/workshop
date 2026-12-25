@@ -1,4 +1,4 @@
-// Settings screen: daily goals and AI food-logging status. Units are fixed (kg, km) by design.
+// Settings screen: daily goals, gym settings and weight units, AI usage and data. Food is in grams, distance in km.
 import { api, esc, $, $$, toast, attempt, getSettings, updateSettings, fmtNum, openSheet, closeSheet, todayStr } from './core.js';
 import { renderNotify } from './notify.js';
 
@@ -34,6 +34,7 @@ export async function render(view) {
 /* ---------- Gym: weekly goal and default rest (saved on tap) ---------- */
 
 const REST_CHOICES = [60, 90, 120, 180];
+const UNIT_ROWS = [['weight_unit', 'Gym weights'], ['body_unit', 'Body weight']];
 
 async function fillGym(view) {
   const box = $('#gym-fields', view);
@@ -43,6 +44,11 @@ async function fillGym(view) {
   const paint = () => {
     const rest = getSettingsSync().rest_seconds ?? 90;
     box.innerHTML = `
+      ${UNIT_ROWS.map(([key, label]) => `<div class="row between">
+        <span>${label}</span>
+        <span class="row" style="gap:var(--s2)">${['kg', 'lb'].map((u) => `
+          <button class="chip${latest[key] === u ? ' active' : ''}" data-unit="${key}:${u}" aria-pressed="${latest[key] === u}">${u}</button>`).join('')}</span>
+      </div>`).join('')}
       <div class="row between">
         <span>Workouts per week</span>
         <span class="row" style="gap:var(--s2)">
@@ -61,6 +67,14 @@ async function fillGym(view) {
         goal = Math.min(14, Math.max(1, goal + Number(b.dataset.goal)));
         latest = await updateSettings({ weekly_goal: goal });
         paint();
+      });
+    }
+    for (const b of box.querySelectorAll('[data-unit]')) {
+      b.onclick = () => attempt(async () => {
+        const [key, value] = b.dataset.unit.split(':');
+        latest = await updateSettings({ [key]: value });
+        paint();
+        toast('Saved');
       });
     }
     for (const b of box.querySelectorAll('[data-rest]')) {
@@ -185,7 +199,7 @@ async function fillAdmin(root) {
 
   const data = `
     <div class="stats">
-      ${stat(fmtNum(d.food_entries, 0), 'food entries')}${stat(fmtNum(d.days_logged, 0), 'days logged')}${stat(fmtNum(d.fasted_days, 0), 'fasted days')}
+      ${stat(fmtNum(d.food_entries, 0), 'food entries')}${stat(fmtNum(d.days_logged, 0), 'days logged')}${stat(fmtNum(d.fasted_days, 0), 'fasted days')}${stat(fmtNum(d.timed_fasts, 0), 'timed fasts')}
       ${stat(fmtNum(d.workouts, 0), 'workouts')}${stat(fmtNum(d.sets, 0), 'sets')}${stat(fmtNum(d.exercises, 0), 'exercises')}
       ${stat(fmtNum(d.routines, 0), 'routines')}${stat(fmtNum(d.body_weight_entries, 0), 'weigh-ins')}${stat(fmtNum(d.photos, 0), 'photos')}
     </div>
@@ -199,8 +213,9 @@ async function fillAdmin(root) {
     ${kv([
       ['Last backup', when(b.last_at)],
       ['Backups kept', `${b.count} (newest ${b.keep} daily), ${bytes(b.total_bytes)}`],
+      ['Meal photos', `${b.photo_files} saved, ${b.photo_extra_bytes ? `${bytes(b.photo_extra_bytes)} extra` : 'no extra space'}`],
     ])}
-    <p class="small muted">The server makes one automatically each day. Backups cover the database only, not photos.</p>
+    <p class="small muted">The laptop makes one each day, photos included. Deleted photos stay in it for ${b.keep} days. Backups are on the laptop's own disk, so they don't help if the disk breaks.</p>
     <button class="btn btn-block" id="backup-now">Back up now</button>
     <div class="dl-grid">
       <a class="btn" href="/api/export/food.csv" download>Food CSV</a>
@@ -211,14 +226,14 @@ async function fillAdmin(root) {
 
   const today = todayStr();
   const cleanup = `
-    <p class="small muted">Delete a date range for good. A backup is taken automatically first.</p>
+    <p class="small muted">Delete a date range for good. A backup is taken automatically first, so the space photos took comes back after ${b.keep} days.</p>
     <div class="range">
       <label class="field"><span>From</span><input class="input" type="date" id="cl-from" max="${today}"></label>
       <label class="field"><span>To</span><input class="input" type="date" id="cl-to" max="${today}"></label>
     </div>
     <label class="check"><input type="checkbox" id="cl-food" checked> Food entries (and their photos)</label>
     <label class="check"><input type="checkbox" id="cl-workouts" checked> Workouts and sets</label>
-    <label class="check"><input type="checkbox" id="cl-fasted"> Fasted-day marks</label>
+    <label class="check"><input type="checkbox" id="cl-fasted"> Fasts (day marks and timed)</label>
     <button class="btn btn-danger btn-block" id="cl-preview">Preview</button>
     <div id="cl-result" class="stack"></div>`;
 
@@ -229,7 +244,7 @@ async function fillAdmin(root) {
     ['Started', when(a.started_at)],
     ['AI model', a.model],
     ['API key', a.ai_key_set ? 'configured' : 'not set'],
-  ]);
+  ]) + '<div class="stack" data-update></div>';
 
   root.innerHTML = [
     section('sec-system', 'Laptop', '', '<div class="sec-stack" data-system><p class="muted small">Loading...</p></div>', isOpen('sec-system')),
@@ -241,6 +256,7 @@ async function fillAdmin(root) {
   ].join('');
 
   const refresh = () => fillAdmin(root);
+  wireUpdate($('[data-update]', root), a.version);
   watchSystem(root, d.photo_files ? d.photos_bytes / d.photo_files : 0);
 
   $('#save-budget', root).onclick = () => attempt(async () => {
@@ -258,6 +274,57 @@ async function fillAdmin(root) {
   });
 
   wireCleanup(root, refresh);
+}
+
+/* ---------- Update button (server/update.js; Fedora only) ---------- */
+
+const UPDATE_POLL_MS = 3000;
+const UPDATE_STARTED = 'update.started'; // sessionStorage: an update started from this screen, to report its result once
+
+async function wireUpdate(box, version) {
+  const paint = (u) => {
+    if (!u.available) { box.innerHTML = '<p class="small muted">To update, run the updater on the laptop.</p>'; return; }
+    const busy = u.state === 'waiting' || u.state === 'running';
+    const failed = u.state === 'failed';
+    box.innerHTML = `
+      ${failed ? `<div class="warnbox">${esc(u.message || 'The update did not work.')}</div>` : ''}
+      <button class="btn btn-block" data-go ${busy ? 'disabled' : ''}>${busy ? '<span class="spinner"></span> Updating...' : failed ? 'Try again' : 'Update now'}</button>
+      <p class="small muted">${busy ? 'This takes a minute or two. The app stops for a moment in between.' : 'Installs the newest version and restarts the app.'}</p>`;
+    $('[data-go]', box).onclick = async () => {
+      const started = await attempt(() => api('POST', '/api/admin/update'));
+      if (!started) return;
+      sessionStorage.setItem(UPDATE_STARTED, version);
+      paint(started);
+      follow();
+    };
+  };
+  const finish = (u) => {
+    const from = sessionStorage.getItem(UPDATE_STARTED);
+    if (from === null || (u.state !== 'done' && u.state !== 'failed')) return;
+    sessionStorage.removeItem(UPDATE_STARTED);
+    if (u.state === 'failed') { toast('The update did not work.', { error: true }); return; }
+    toast(u.version === from ? u.message || 'Done.' : `Updated to v${u.version}`);
+    if (u.version !== from) setTimeout(() => location.reload(), 1500); // load the new screens
+  };
+  async function follow() {
+    while (box.isConnected) {
+      await new Promise((resolve) => { setTimeout(resolve, UPDATE_POLL_MS); });
+      let u;
+      try { u = await api('GET', '/api/admin/update'); } catch { continue; } // the app is restarting
+      if (!box.isConnected) return;
+      if (u.state === 'waiting' || u.state === 'running') continue;
+      paint(u);
+      finish(u);
+      return;
+    }
+  }
+  let u;
+  try { u = await api('GET', '/api/admin/update'); } catch { return; }
+  // An old failure is not news: show it only right after an update from this screen.
+  if (u.state === 'failed' && sessionStorage.getItem(UPDATE_STARTED) === null) u.state = 'idle';
+  paint(u);
+  if (u.state === 'waiting' || u.state === 'running') follow();
+  else finish(u);
 }
 
 /* ---------- Laptop: storage, memory, CPU ---------- */
@@ -307,7 +374,7 @@ function paintSystem(sec, { disk, memory, cpu }, avgPhotoBytes) {
   hint.textContent = disk ? `${bytes(disk.free_bytes)} free${disk.low ? ', low' : ''}` : '';
   hint.style.color = disk?.low ? 'var(--danger)' : '';
   $('[data-system]', sec).innerHTML = `
-    ${disk?.low ? `<div class="warnbox">Storage is low: ${esc(bytes(disk.free_bytes))} left. If it fills up, the app can't save photos, meals or backups. Free up space on the laptop, or delete old entries under Clean-up.</div>` : ''}
+    ${disk?.low ? `<div class="warnbox">Storage is low: ${esc(bytes(disk.free_bytes))} left. If it fills up, the app can't save photos, meals or backups. Free up space on the laptop, or delete old entries under Clean-up (their photos are kept in the backup for 14 more days).</div>` : ''}
     ${disk
       ? meter('Storage', `${bytes(disk.free_bytes)} free of ${bytes(disk.total_bytes)}`, diskPct, disk.low ? 'var(--danger)' : level(diskPct))
       : '<p class="small muted">Storage could not be read.</p>'}
@@ -339,9 +406,9 @@ function wireCleanup(root, refresh) {
     const parts = [];
     if (body.food) parts.push(plural(p.food_entries, 'food entry', 'food entries'));
     if (body.workouts) parts.push(`${plural(p.workouts, 'workout', 'workouts')} (${plural(p.sets, 'set', 'sets')})`);
-    if (body.fasted) parts.push(plural(p.fasted_days, 'fasted-day mark', 'fasted-day marks'));
+    if (body.fasted) parts.push(plural(p.fasted_days, 'fasted-day mark', 'fasted-day marks'), plural(p.timed_fasts, 'timed fast', 'timed fasts'));
     const extra = body.food && p.photos ? ` and ${plural(p.photos, 'photo', 'photos')}` : '';
-    const nothing = !p.food_entries && !p.workouts && !p.fasted_days;
+    const nothing = !p.food_entries && !p.workouts && !p.fasted_days && !p.timed_fasts;
     out.innerHTML = `
       <div class="${nothing ? 'muted small' : 'warnbox'}">${nothing ? 'Nothing in that range.' : `This will delete ${esc(parts.join(' and '))}${esc(extra)}.`}</div>
       ${nothing ? '' : '<button class="btn btn-danger btn-block" id="cl-go">Delete...</button>'}`;

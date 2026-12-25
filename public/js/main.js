@@ -1,5 +1,5 @@
 // Hash router. Each screen module exports render(view, params).
-import { $, $$, closeSheet, toast, fun } from './core.js';
+import { $, $$, closeSheet, toast, fun, getSettings } from './core.js';
 
 const routes = {
   food: { tab: 'food', load: () => import('./food.js').then((m) => m.render) },
@@ -28,7 +28,8 @@ async function route() {
   const token = ++renderToken;
   const view = $('#view');
   try {
-    const render = await target.load();
+    // Settings first: screens need the weight units while drawing. A failure shows up in the screen's own calls.
+    const [render] = await Promise.all([target.load(), getSettings().catch(() => null)]);
     if (token !== renderToken) return; // a newer navigation won
     view.replaceChildren();
     window.scrollTo(0, 0);

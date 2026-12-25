@@ -1,5 +1,5 @@
 // Small inline-SVG charts for the gym screens. No libraries.
-import { esc, fmtDate, fmtNum, parseDate } from '../core.js';
+import { esc, fmtDate, fmtNum, parseDate, gymUnit } from '../core.js';
 import { fmtVol } from './common.js';
 
 /** Line chart with a change label. points: [{date, value}] oldest first (2+). `unit` is plain text. */
@@ -56,13 +56,13 @@ export function weekBars(weeks, { width = 170, height = 84 } = {}) {
   const bars = weeks.map((w, i) => {
     const h = w.volume ? Math.max(2, (w.volume / max) * (chartH - 12)) : 1;
     const cls = i === n - 1 ? 'g-bar now' : 'g-bar';
-    return `<rect class="${cls}" x="${(i * (bw + gap)).toFixed(1)}" y="${(chartH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(fmtDate(w.start))}: ${esc(fmtVol(w.volume))} kg</title></rect>`;
+    return `<rect class="${cls}" x="${(i * (bw + gap)).toFixed(1)}" y="${(chartH - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2"><title>${esc(fmtDate(w.start))}: ${esc(fmtVol(w.volume))} ${gymUnit()}</title></rect>`;
   }).join('');
   return `<svg class="g-bars" viewBox="0 0 ${width} ${height}" role="img" aria-label="Weekly volume, last ${n} weeks">
     ${bars}
     <text class="g-chart-axis" x="0" y="${height - 1}">${esc(shortDate(weeks[0].start))}</text>
     <text class="g-chart-axis" x="${width}" y="${height - 1}" text-anchor="end">This wk</text>
-    <text class="g-chart-axis" x="${width}" y="8" text-anchor="end">${esc(fmtVol(max))} kg</text>
+    <text class="g-chart-axis" x="${width}" y="8" text-anchor="end">${esc(fmtVol(max))} ${gymUnit()}</text>
   </svg>`;
 }
 

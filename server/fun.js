@@ -5,8 +5,10 @@
 // phone's time-zone offset, the level last shown, and client-reported marks/counters.
 // No AI anywhere. index.js calls registerFunRoutes(route, helpers). Client: public/js/fun/.
 import { db, getSettings } from './db.js';
+import { fromKg } from '../public/js/units.js';
 import { computePrs } from './gym.js';
 import { notifyBadges } from './notify.js';
+import { fastSpans, hitTarget, longestSpan, timedFasts } from './fasting.js';
 
 let bad, reqDate, obj;
 
@@ -63,6 +65,7 @@ function longestRun(sorted, next) {
 }
 const cleanTz = (v) => (Number.isInteger(v) && Math.abs(v) <= 840 ? v : getState('tz', 0));
 
+const LONG_FAST_H = 16; // a timed fast this long counts for the weekly fasting rhythm, like a fasted day
 const MUSCLE_SET = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core'];
 
 /* ---------- context: everything the badges look at, built once per request ---------- */
@@ -71,6 +74,7 @@ function buildCtx(today, tz) {
   const s = getSettings();
   const g = { cal: Number(s.goal_calories) || 0, p: Number(s.goal_protein) || 0, c: Number(s.goal_carbs) || 0, f: Number(s.goal_fat) || 0 };
   const weeklyGoal = Math.max(1, Math.round(s.weekly_goal || 4));
+  const unit = s.weight_unit; // gym unit; the weights themselves stay in kg
 
   const foods = db.prepare(
     'SELECT date, meal, name, calories, protein, carbs, fat, fiber, health_score, source, created_at, photo FROM food_entries ORDER BY date, id',
@@ -148,12 +152,16 @@ function buildCtx(today, tz) {
   const distinctExercises = db.prepare('SELECT COUNT(DISTINCT exercise_id) AS n FROM workout_sets WHERE warmup = 0').get().n;
   const bw = db.prepare('SELECT date, kg FROM body_weight ORDER BY date').all();
 
+  const timed = timedFasts();
+  const spans = fastSpans(today, tz);
+  const longFasts = timed.filter((f) => f.duration_s >= LONG_FAST_H * 3600);
+
   const counts = getState('counts', {});
   const firstDate = [dayList[0]?.date, workouts[0]?.date, bw[0]?.date, [...fasted].sort()[0]].filter(Boolean).sort()[0] || null;
 
   return {
-    today, tz, g, weeklyGoal, weekStart, foods, days, dayList, fasted, nameCount, mealName, nightLogs, cookies, lucky,
-    proteinHit, onTarget, macroPerfect, workouts, bySet, perWeek, goalWeeks, muscleWeeks, distinctExercises, bw, counts, firstDate,
+    today, tz, g, unit, weeklyGoal, weekStart, foods, days, dayList, fasted, nameCount, mealName, nightLogs, cookies, lucky,
+    proteinHit, onTarget, macroPerfect, workouts, bySet, perWeek, goalWeeks, muscleWeeks, distinctExercises, bw, timed, spans, longFasts, counts, firstDate,
   };
 }
 
@@ -175,7 +183,7 @@ function bestGoalRun(ctx) {
   return memo(ctx, '_goalRun', () => longestRun(ctx.goalWeeks, nextWeek));
 }
 function fastWeeks(ctx) {
-  return memo(ctx, '_fastWeeks', () => [...new Set([...ctx.fasted].filter((d) => d <= ctx.today).map(mondayOf))].sort());
+  return memo(ctx, '_fastWeeks', () => [...new Set([...[...ctx.fasted].filter((d) => d <= ctx.today), ...ctx.longFasts.map((f) => f.date)].map(mondayOf))].sort());
 }
 
 /* ---------- the badge catalogue ----------
@@ -183,118 +191,137 @@ function fastWeeks(ctx) {
    ({n} = next threshold). Secret badges show "???" and a riddle instead until earned. Copy is written
    for Mel: playful, never shaming. */
 
-const TIER_NAMES = ['Bronze', 'Silver', 'Gold', 'Platinum', 'Unobtainium'];
-const TIER_XP = [25, 50, 100, 200, 400];
+// Earned tiers are stored by position, so a ladder may only ever grow at its end (and never past 10). Client: TIER_COLORS.
+const TIER_NAMES = ['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Mithril', 'Meteorite', 'Stardust', 'Antimatter', 'Unobtainium'];
+const TIER_XP = [25, 50, 100, 200, 400, 600, 800, 1000, 1500, 2500];
 const SECRET_XP = 75;
 
-const BADGES = [
+export const BADGES = [ // exported for scripts/test-fasting.mjs
   // ----- Food -----
   { id: 'first_bite', cat: 'food', art: '🍽️', name: 'First Bite', tiers: [1], hint: 'Log your first food.',
     flavour: 'Every legend starts with a single, slightly blurry snack.', value: (c) => c.foods.length },
-  { id: 'logbook', cat: 'food', art: '📒', name: 'Food Diarist', tiers: [7, 30, 100, 365], unit: 'days', hint: 'Log food on {n} different days.',
+  { id: 'logbook', cat: 'food', art: '📒', name: 'Food Diarist', tiers: [7, 30, 100, 365, 500, 730, 1000, 1500, 2500, 3650], unit: 'days', hint: 'Log food on {n} different days.',
     flavour: 'Dear diary, today I ate things. And I wrote them down. Again.', value: (c) => c.days.size },
-  { id: 'protein', cat: 'food', art: '🥩', name: 'Protein Goblin', tiers: [1, 10, 50, 150], unit: 'days', hint: 'Hit your protein goal on {n} days.',
+  { id: 'protein', cat: 'food', art: '🥩', name: 'Protein Goblin', tiers: [1, 10, 50, 150, 250, 365, 500, 750, 1000, 2000], unit: 'days', hint: 'Hit your protein goal on {n} days.',
     flavour: 'Lurks near the fridge. Hoards grams. Fears nothing except running out of eggs.', value: (c) => c.dayList.filter(c.proteinHit).length },
-  { id: 'on_target', cat: 'food', art: '🎯', name: 'Calorie Sniper', tiers: [1, 10, 50, 150], unit: 'days', hint: 'Finish {n} days within 10% of your calorie goal.',
+  { id: 'on_target', cat: 'food', art: '🎯', name: 'Calorie Sniper', tiers: [1, 10, 50, 150, 250, 365, 500, 750, 1000, 2000], unit: 'days', hint: 'Finish {n} days within 10% of your calorie goal.',
     flavour: 'One shot, one kilocalorie. Robin Hood wishes.', value: (c) => c.dayList.filter(c.onTarget).length },
-  { id: 'green', cat: 'food', art: '🥦', name: 'Leaf Lover', tiers: [1, 10, 50], unit: 'days', hint: 'Have {n} days that average 7.5+ healthiness.',
+  { id: 'green', cat: 'food', art: '🥦', name: 'Leaf Lover', tiers: [1, 10, 50, 100, 200, 365, 500, 750, 1000, 2000], unit: 'days', hint: 'Have {n} days that average 7.5+ healthiness.',
     flavour: 'Broccoli has started sending you birthday cards.', value: (c) => c.dayList.filter((d) => d.health != null && d.health >= 7.5).length },
-  { id: 'fibre', cat: 'food', art: '🌾', name: 'Fibre Optic', tiers: [1, 10, 30], unit: 'days', hint: 'Eat 30 g of fibre in a day, {n} times.',
+  { id: 'fibre', cat: 'food', art: '🌾', name: 'Fibre Optic', tiers: [1, 10, 30, 75, 150, 300, 500, 750, 1000, 1500], unit: 'days', hint: 'Eat 30 g of fibre in a day, {n} times.',
     flavour: 'High-speed connection to your digestive system. Very reliable uptime.', value: (c) => c.dayList.filter((d) => d.fib >= 30).length },
-  { id: 'variety', cat: 'food', art: '🌈', name: "Omnivore's Delight", tiers: [25, 75, 200], unit: 'foods', hint: 'Log {n} different foods.',
+  { id: 'variety', cat: 'food', art: '🌈', name: "Omnivore's Delight", tiers: [25, 75, 200, 350, 500, 750, 1000, 1500, 2000, 3000], unit: 'foods', hint: 'Log {n} different foods.',
     flavour: 'Your food log reads like a world tour menu.', value: (c) => c.nameCount.size },
-  { id: 'regular', cat: 'food', art: '🔁', name: 'Creature of Habit', tiers: [10, 25, 50], unit: 'times', hint: 'Log the same food {n} times.',
+  { id: 'regular', cat: 'food', art: '🔁', name: 'Creature of Habit', tiers: [10, 25, 50, 100, 200, 365, 500, 750, 1000, 1500], unit: 'times', hint: 'Log the same food {n} times.',
     flavour: 'Found something good and stuck with it. Scientists call this "having a favourite".', value: (c) => Math.max(0, ...c.nameCount.values()) },
-  { id: 'barcode', cat: 'food', art: '🏷️', name: 'Barcode Bandit', tiers: [1, 10, 50], unit: 'scans', hint: 'Log {n} foods from a barcode.',
+  { id: 'barcode', cat: 'food', art: '🏷️', name: 'Barcode Bandit', tiers: [1, 10, 50, 100, 200, 350, 500, 750, 1000, 2000], unit: 'scans', hint: 'Log {n} foods from a barcode.',
     flavour: 'Beep. Boop. Beep. The supermarket checkout fears your power.', value: (c) => c.foods.filter((e) => e.source === 'barcode').length },
-  { id: 'photo', cat: 'food', art: '📸', name: 'Food Paparazzi', tiers: [1, 10, 50], unit: 'photos', hint: 'Log {n} meals from a photo.',
+  { id: 'photo', cat: 'food', art: '📸', name: 'Food Paparazzi', tiers: [1, 10, 50, 100, 200, 350, 500, 750, 1000, 2000], unit: 'photos', hint: 'Log {n} meals from a photo.',
     flavour: 'No autographs, please. The lasagna is very private.', value: (c) => new Set(c.foods.filter((e) => e.photo).map((e) => e.photo)).size },
-  { id: 'breakfast_club', cat: 'food', art: '🌅', name: 'Breakfast Club', tiers: [7, 30, 100], unit: 'days', hint: 'Log breakfast on {n} days.',
+  { id: 'breakfast_club', cat: 'food', art: '🌅', name: 'Breakfast Club', tiers: [7, 30, 100, 200, 365, 500, 750, 1000, 1500, 2500], unit: 'days', hint: 'Log breakfast on {n} days.',
     flavour: 'Most important meal of the day, according to people who sell cereal.', value: (c) => c.dayList.filter((d) => d.meals.has('breakfast')).length },
-  { id: 'full_house', cat: 'food', art: '🍱', name: 'Full House', tiers: [1, 10], unit: 'days', hint: 'Log breakfast, lunch, dinner and a snack on the same day ({n}).',
+  { id: 'full_house', cat: 'food', art: '🍱', name: 'Full House', tiers: [1, 10, 25, 50, 100, 200, 365], unit: 'days', hint: 'Log breakfast, lunch, dinner and a snack on the same day ({n}).',
     flavour: 'Four meals, one day, zero regrets. A royal flush of eating.', value: (c) => c.dayList.filter((d) => d.meals.size >= 4).length },
   { id: 'big_day', cat: 'food', art: '🐻', name: 'Hibernation Prep', tiers: [1], hint: 'Have a 3,500+ kcal day.',
     flavour: 'Bears do this every autumn and nobody says a word. Neither will we.', value: (c) => c.dayList.filter((d) => d.cal >= 3500).length },
-  { id: 'macro_wizard', cat: 'food', art: '⚖️', name: 'Macro Wizard', tiers: [1, 10, 25], unit: 'days', hint: 'Land protein, carbs and fat all within 10% of goal on {n} days.',
+  { id: 'macro_wizard', cat: 'food', art: '⚖️', name: 'Macro Wizard', tiers: [1, 10, 25, 50, 100, 200, 365, 500], unit: 'days', hint: 'Land protein, carbs and fat all within 10% of goal on {n} days.',
     flavour: 'Balanced the macros like a spreadsheet nobody asked for. Magnificent.', value: (c) => c.dayList.filter(c.macroPerfect).length },
-  { id: 'good_week', cat: 'food', art: '📅', name: 'Good Week', tiers: [1, 4, 12, 52], unit: 'weeks', hint: 'Log (or fast) on 5+ days of a week, {n} times.',
+  { id: 'good_week', cat: 'food', art: '📅', name: 'Good Week', tiers: [1, 4, 12, 52, 78, 104, 156, 208, 260, 520], unit: 'weeks', hint: 'Log (or fast) on 5+ days of a week, {n} times.',
     flavour: 'Not every day. Just most of them. That is the whole trick.', value: (c) => [...loggedWeeks(c).values()].filter((n) => n >= 5).length },
 
+  { id: 'calories', cat: 'food', art: '⛽', name: 'Human Furnace', tiers: [10000, 50000, 100000, 250000, 500000, 1000000, 2000000, 3500000, 5000000, 10000000], unit: 'kcal',
+    hint: 'Log {n} in your lifetime.', flavour: 'Every bite you ever logged, added up. The power station has sent a job offer.', value: (c) => c.dayList.reduce((a, d) => a + d.cal, 0) },
+  { id: 'protein_total', cat: 'food', art: '🐄', name: 'Whey of Life', tiers: [1, 5, 10, 25, 50, 100, 200, 300, 500, 1000], unit: 'kg', hint: 'Log {n} of pure protein in your lifetime.',
+    flavour: 'Not the food. Just the protein in it. Weighed, stacked, slightly wobbly.', value: (c) => c.dayList.reduce((a, d) => a + d.p, 0) / 1000 },
+
   // ----- Fasting -----
-  { id: 'first_fast', cat: 'fast', art: '🧘', name: 'Running on Vibes', tiers: [1], hint: 'Mark your first fasted day.',
-    flavour: 'Zero calories. Infinite inner peace. Mild interest in toast.', value: (c) => [...c.fasted].filter((d) => d <= c.today).length },
-  { id: 'fasts', cat: 'fast', art: '🌙', name: 'Fast & Curious', tiers: [5, 20, 50, 100], unit: 'fasts', hint: 'Complete {n} fasted days.',
+  { id: 'first_fast', cat: 'fast', art: '🧘', name: 'Running on Vibes', tiers: [1], hint: 'Mark a fasted day, or finish a timed fast of 12 hours.',
+    flavour: 'Zero calories. Infinite inner peace. Mild interest in toast.',
+    value: (c) => [...c.fasted].filter((d) => d <= c.today).length + c.timed.filter((f) => f.duration_s >= 12 * 3600).length },
+  { id: 'fasts', cat: 'fast', art: '🌙', name: 'Fast & Curious', tiers: [5, 20, 50, 100, 150, 250, 365, 500], unit: 'fasts', hint: 'Complete {n} fasted days.',
     flavour: 'Your fork has applied for a long-term sabbatical.', value: (c) => [...c.fasted].filter((d) => d <= c.today).length },
-  { id: 'fast_rhythm', cat: 'fast', art: '🕯️', name: 'Monk Mode', tiers: [4, 12, 26], unit: 'weeks', hint: 'Fast at least once a week for {n} weeks in a row.',
+  { id: 'fast_rhythm', cat: 'fast', art: '🕯️', name: 'Monk Mode', tiers: [4, 12, 26, 52, 78, 104, 156, 208], unit: 'weeks', hint: 'Fast at least once a week for {n} weeks in a row.',
     flavour: 'A quiet weekly ritual. The monastery has sent a membership form.', value: (c) => longestRun(fastWeeks(c), nextWeek) },
-  { id: 'refeed', cat: 'fast', art: '🥞', name: 'The Great Refeed', tiers: [1, 10], unit: 'times', hint: 'Hit your protein goal the day after a fast ({n}).',
+  // The ladder stops at three days on purpose: nothing here should reward ever longer fasts.
+  { id: 'longest_fast', cat: 'fast', art: '🏔️', name: 'The Long Quiet', tiers: [12, 14, 16, 18, 20, 24, 30, 36, 48, 72], unit: 'h', hint: 'Go {n} in one single fast.',
+    flavour: 'One stretch, no snacks, excellent views. The kitchen looked tiny from up there.', value: (c) => (longestSpan(c.spans)?.seconds || 0) / 3600 },
+  { id: 'fast_hours', cat: 'fast', art: '⏲️', name: 'Kitchen Closed', tiers: [50, 100, 250, 500, 1000, 2000, 3500, 5000, 7500, 10000], unit: 'h', hint: 'Fast for {n} in total.',
+    flavour: 'Sorry, we are closed. Please come back during eating hours.', value: (c) => c.spans.reduce((a, s) => a + s.seconds, 0) / 3600 },
+  { id: 'fast_targets', cat: 'fast', art: '🛎️', name: 'Right on Schedule', tiers: [1, 5, 10, 25, 50, 100, 200, 365, 500, 1000], unit: 'fasts', hint: 'Reach the target you set on {n} timed fasts.',
+    flavour: 'Set a time. Reached the time. Swiss railways would like to know your secret.', value: (c) => c.timed.filter(hitTarget).length },
+  { id: 'refeed', cat: 'fast', art: '🥞', name: 'The Great Refeed', tiers: [1, 10, 25, 50, 100, 200], unit: 'times', hint: 'Hit your protein goal the day after a fast ({n}).',
     flavour: 'Broke the fast like a gentleman: with a truly alarming quantity of protein.', value: (c) => [...c.fasted].filter((d) => c.proteinHit(c.days.get(addDays(d, 1)))).length },
 
   // ----- Gym -----
   { id: 'first_workout', cat: 'gym', art: '🏋️', name: 'Hello, Iron', tiers: [1], hint: 'Log your first workout.',
     flavour: 'The iron said hello back. It is a man of few words.', value: (c) => c.workouts.length },
-  { id: 'workouts', cat: 'gym', art: '💪', name: 'Gym Regular', tiers: [10, 50, 100, 250, 500], unit: 'workouts', hint: 'Finish {n} workouts.',
+  { id: 'workouts', cat: 'gym', art: '💪', name: 'Gym Regular', tiers: [10, 50, 100, 250, 500, 750, 1000, 1500, 2000, 3000], unit: 'workouts', hint: 'Finish {n} workouts.',
     flavour: 'The front desk no longer asks for your name. Or anything. They just nod.', value: (c) => c.workouts.length },
   { id: 'first_pr', cat: 'gym', art: '⭐', name: 'Personal Best Friend', tiers: [1], hint: 'Set your first personal record.',
     flavour: 'Your past self has been officially outlifted. He is taking it well.', value: (c) => c.bySet.size },
-  { id: 'prs', cat: 'gym', art: '🏆', name: 'Record Breaker', tiers: [10, 50, 150, 500], unit: 'PRs', hint: 'Set {n} personal records.',
+  { id: 'prs', cat: 'gym', art: '🏆', name: 'Record Breaker', tiers: [10, 50, 150, 500, 750, 1000, 1500, 2000, 3000, 5000], unit: 'PRs', hint: 'Set {n} personal records.',
     flavour: 'The record books are getting nervous. Several have hired lawyers.', value: (c) => c.bySet.size },
-  { id: 'hat_trick', cat: 'gym', art: '🎩', name: 'Hat Trick', tiers: [1, 5, 20], unit: 'workouts', hint: 'Set 3+ PRs in a single workout ({n}).',
+  { id: 'hat_trick', cat: 'gym', art: '🎩', name: 'Hat Trick', tiers: [1, 5, 20, 50, 100, 200, 300], unit: 'workouts', hint: 'Set 3+ PRs in a single workout ({n}).',
     flavour: 'Three records, one session. Somebody fetch the tiny top hat.', value: (c) => c.workouts.filter((w) => w.prs >= 3).length },
-  { id: 'weekly_goal', cat: 'gym', art: '📆', name: 'Goal Getter', tiers: [1, 10, 26, 52], unit: 'weeks', hint: 'Meet your weekly workout goal {n} times.',
+  { id: 'weekly_goal', cat: 'gym', art: '📆', name: 'Goal Getter', tiers: [1, 10, 26, 52, 78, 104, 156, 208, 260, 520], unit: 'weeks', hint: 'Meet your weekly workout goal {n} times.',
     flavour: 'Said you would. Did. Rare behaviour for a mammal.', value: (c) => c.goalWeeks.length },
-  { id: 'goal_chain', cat: 'gym', art: '🔗', name: 'Chain Reaction', tiers: [2, 4, 8, 16], unit: 'weeks', hint: 'Meet your weekly goal {n} weeks in a row.',
+  { id: 'goal_chain', cat: 'gym', art: '🔗', name: 'Chain Reaction', tiers: [2, 4, 8, 16, 26, 39, 52, 78, 104, 156], unit: 'weeks', hint: 'Meet your weekly goal {n} weeks in a row.',
     flavour: 'Weeks, not days. Rest days are part of the plan, not a crime scene.', value: (c) => bestGoalRun(c) },
-  { id: 'tonnage', cat: 'gym', art: '🐘', name: 'Elephant Juggler', tiers: [10000, 100000, 500000, 1000000], unit: 'kg', hint: 'Lift {n} in total.',
-    flavour: 'Cumulatively, you have tossed around a small herd. They seem fine.', value: (c) => c.workouts.reduce((a, w) => a + w.volume, 0) },
-  { id: 'big_session', cat: 'gym', art: '🚚', name: 'Moving Day', tiers: [5000, 10000, 20000], unit: 'kg', hint: 'Lift {n} in one workout.',
-    flavour: 'Moved more weight in an hour than most removal vans do before lunch.', value: (c) => Math.max(0, ...c.workouts.map((w) => w.volume)) },
-  { id: 'distance', cat: 'gym', art: '🏃', name: 'Road Runner', tiers: [10, 50, 200, 1000], unit: 'km', hint: 'Cover {n} of cardio in total.',
+  { id: 'tonnage', cat: 'gym', art: '🐘', name: 'Elephant Juggler', tiers: [10000, 100000, 500000, 1000000, 2000000, 3000000, 5000000, 7500000, 10000000, 20000000], unit: 'kg', hint: 'Lift {n} in total.',
+    flavour: 'Cumulatively, you have tossed around a small herd. They seem fine.', value: (c) => fromKg(c.workouts.reduce((a, w) => a + w.volume, 0), c.unit),
+    lb: { tiers: [20000, 200000, 1000000, 2000000, 4000000, 6000000, 10000000, 15000000, 20000000, 40000000] } },
+  { id: 'big_session', cat: 'gym', art: '🚚', name: 'Moving Day', tiers: [5000, 10000, 20000, 25000, 30000, 35000, 40000, 50000], unit: 'kg', hint: 'Lift {n} in one workout.',
+    flavour: 'Moved more weight in an hour than most removal vans do before lunch.', value: (c) => fromKg(Math.max(0, ...c.workouts.map((w) => w.volume)), c.unit),
+    lb: { tiers: [10000, 20000, 45000, 55000, 65000, 75000, 90000, 110000] } },
+  { id: 'distance', cat: 'gym', art: '🏃', name: 'Road Runner', tiers: [10, 50, 200, 1000, 2000, 3000, 5000, 7500, 10000, 20000], unit: 'km', hint: 'Cover {n} of cardio in total.',
     flavour: 'Meep meep. The coyote has given up and taken up knitting.', value: (c) => c.workouts.reduce((a, w) => a + w.distance, 0) },
   { id: 'long_haul', cat: 'gym', art: '⏳', name: 'Marathon Session', tiers: [1], hint: 'Train for 90 minutes or more in one go.',
     flavour: 'Brought snacks. Made friends. Possibly paid rent there.', value: (c) => c.workouts.filter((w) => w.dur != null && w.dur >= 5400).length },
   { id: 'quickie', cat: 'gym', art: '⚡', name: 'Speed Run', tiers: [1], hint: 'Do 6+ sets in a workout under 25 minutes.',
     flavour: 'In, out, done. Any% world record pending verification.', value: (c) => c.workouts.filter((w) => w.dur != null && w.dur < 1500 && w.sets >= 6).length },
-  { id: 'early_bird', cat: 'gym', art: '🐓', name: 'Rooster', tiers: [1, 10, 25], unit: 'workouts', hint: 'Start {n} workouts before 7 a.m.',
+  { id: 'early_bird', cat: 'gym', art: '🐓', name: 'Rooster', tiers: [1, 10, 25, 50, 100, 200, 365, 500, 750, 1000], unit: 'workouts', hint: 'Start {n} workouts before 7 a.m.',
     flavour: 'Lifting before the sun has even had its coffee.', value: (c) => c.workouts.filter((w) => w.hour != null && w.hour < 7 && w.hour >= 4).length },
-  { id: 'night_owl', cat: 'gym', art: '🦉', name: 'Night Shift', tiers: [1, 10], unit: 'workouts', hint: 'Start {n} workouts after 9 p.m.',
+  { id: 'night_owl', cat: 'gym', art: '🦉', name: 'Night Shift', tiers: [1, 10, 25, 50, 100, 200, 365, 500], unit: 'workouts', hint: 'Start {n} workouts after 9 p.m.',
     flavour: 'The gym after dark: just you, the hum of the lights and one guy doing curls in the squat rack.', value: (c) => c.workouts.filter((w) => w.hour != null && w.hour >= 21).length },
-  { id: 'explorer', cat: 'gym', art: '🧭', name: 'Exercise Explorer', tiers: [10, 25, 50], unit: 'exercises', hint: 'Try {n} different exercises.',
+  { id: 'explorer', cat: 'gym', art: '🧭', name: 'Exercise Explorer', tiers: [10, 25, 50, 75, 100, 150, 200], unit: 'exercises', hint: 'Try {n} different exercises.',
     flavour: 'Has touched every machine in the building. Some of them twice.', value: (c) => c.distinctExercises },
-  { id: 'full_body', cat: 'gym', art: '🧩', name: 'Full Body Bingo', tiers: [1, 10], unit: 'weeks', hint: 'Train chest, back, shoulders, arms, legs and core in one week ({n}).',
+  { id: 'full_body', cat: 'gym', art: '🧩', name: 'Full Body Bingo', tiers: [1, 10, 26, 52, 104, 156, 208, 260], unit: 'weeks', hint: 'Train chest, back, shoulders, arms, legs and core in one week ({n}).',
     flavour: 'BINGO! Every muscle accounted for. Even the weird little ones.', value: (c) => [...c.muscleWeeks.values()].filter((m) => MUSCLE_SET.every((x) => m.has(x))).length },
-  { id: 'rep_machine', cat: 'gym', art: '💯', name: 'Rep Machine', tiers: [100, 200, 300], unit: 'reps', hint: 'Do {n} working reps in one workout.',
+  { id: 'rep_machine', cat: 'gym', art: '💯', name: 'Rep Machine', tiers: [100, 200, 300, 400, 500, 600, 750, 1000, 1250, 1500], unit: 'reps', hint: 'Do {n} working reps in one workout.',
     flavour: 'Counted to a hundred. With dumbbells. Your maths teacher would be thrilled.', value: (c) => Math.max(0, ...c.workouts.map((w) => w.reps)) },
+  { id: 'reps_total', cat: 'gym', art: '🧮', name: 'Rep Odometer', tiers: [1000, 5000, 10000, 25000, 50000, 100000, 200000, 350000, 500000, 1000000], unit: 'reps', hint: 'Do {n} working reps in your lifetime.',
+    flavour: 'Every rep since day one. This number only goes up, unlike your arms after set four.', value: (c) => c.workouts.reduce((a, w) => a + w.reps, 0) },
   { id: 'comeback', cat: 'gym', art: '🔙', name: 'The Comeback Kid', tiers: [1], hint: 'Come back to the gym after two weeks or more away.',
     flavour: 'Welcome back. The barbell missed you. It said so. Barbells do not lie.',
     value: (c) => c.workouts.filter((w, i) => i > 0 && dayDiff(c.workouts[i - 1].date, w.date) >= 14).length },
-  { id: 'weekend_warrior', cat: 'gym', art: '🛡️', name: 'Weekend Warrior', tiers: [1, 10], unit: 'weekends', hint: 'Train on both Saturday and Sunday of a weekend ({n}).',
+  { id: 'weekend_warrior', cat: 'gym', art: '🛡️', name: 'Weekend Warrior', tiers: [1, 10, 25, 50, 75, 100, 150, 200], unit: 'weekends', hint: 'Train on both Saturday and Sunday of a weekend ({n}).',
     flavour: 'Brunch can wait. Glory cannot.',
     value: (c) => { const d = new Set(c.workouts.map((w) => w.date)); return [...d].filter((x) => dowOf(x) === 6 && d.has(addDays(x, 1))).length; } },
-  { id: 'gravity', cat: 'gym', art: '🤸', name: 'Gravity Hater', tiers: [100, 500, 2000], unit: 'reps', hint: 'Do {n} bodyweight reps in total.',
+  { id: 'gravity', cat: 'gym', art: '🤸', name: 'Gravity Hater', tiers: [100, 500, 2000, 5000, 10000, 20000, 35000, 50000, 75000, 100000], unit: 'reps', hint: 'Do {n} bodyweight reps in total.',
     flavour: 'Isaac Newton has been informed. He is very disappointed in you.', value: (c) => c.workouts.reduce((a, w) => a + w.bw_reps, 0) },
-  { id: 'plate_club', cat: 'gym', art: '🔩', name: 'Plate Club', tiers: [60, 100, 140, 180], tierNames: ['1 plate', '2 plates', '3 plates', '4 plates'], unit: 'kg',
-    hint: 'Lift {n} on any working set.', flavour: 'Twenty-kilo plates are just heavy frisbees that refuse to fly.', value: (c) => Math.max(0, ...c.workouts.map((w) => w.top_weight)) },
-  { id: 'leg_day', cat: 'gym', art: '🦵', name: 'Never Skips Leg Day', tiers: [10, 50, 100], unit: 'workouts', hint: 'Train legs in {n} workouts.',
+  { id: 'plate_club', cat: 'gym', art: '🔩', name: 'Plate Club', tiers: [60, 100, 140, 180, 220, 260, 300], tierNames: ['1 plate', '2 plates', '3 plates', '4 plates', '5 plates', '6 plates', '7 plates'], unit: 'kg',
+    hint: 'Lift {n} on any working set.', flavour: 'Twenty-kilo plates are just heavy frisbees that refuse to fly.', value: (c) => fromKg(Math.max(0, ...c.workouts.map((w) => w.top_weight)), c.unit),
+    lb: { tiers: [135, 225, 315, 405, 495, 585, 675], flavour: 'Forty-five pound plates are just heavy frisbees that refuse to fly.' } },
+  { id: 'leg_day', cat: 'gym', art: '🦵', name: 'Never Skips Leg Day', tiers: [10, 50, 100, 200, 300, 400, 500, 750, 1000, 1500], unit: 'workouts', hint: 'Train legs in {n} workouts.',
     flavour: 'Stairs fear you. Chicken-leg memes no longer apply.', value: (c) => c.workouts.filter((w) => w.legs).length },
 
   // ----- Body weight -----
   { id: 'first_weigh', cat: 'body', art: '⚖️', name: 'Step On It', tiers: [1], hint: 'Log your body weight once.',
     flavour: 'The scale has been introduced to you. It is a numbers person.', value: (c) => c.bw.length },
-  { id: 'weigh_ins', cat: 'body', art: '📈', name: 'Scale Whisperer', tiers: [10, 50, 200], unit: 'weigh-ins', hint: 'Log your weight {n} times.',
+  { id: 'weigh_ins', cat: 'body', art: '📈', name: 'Scale Whisperer', tiers: [10, 50, 200, 365, 500, 750, 1000, 1500, 2500, 3650], unit: 'weigh-ins', hint: 'Log your weight {n} times.',
     flavour: 'You and the scale have an understanding now. Mostly.', value: (c) => c.bw.length },
-  { id: 'weigh_rhythm', cat: 'body', art: '🗓️', name: 'Scale Regular', tiers: [4, 12, 26], unit: 'weeks', hint: 'Weigh in at least once a week for {n} weeks in a row.',
+  { id: 'weigh_rhythm', cat: 'body', art: '🗓️', name: 'Scale Regular', tiers: [4, 12, 26, 52, 78, 104, 156, 208, 260, 520], unit: 'weeks', hint: 'Weigh in at least once a week for {n} weeks in a row.',
     flavour: 'Data points everywhere. A statistician somewhere just smiled.', value: (c) => longestRun([...new Set(c.bw.map((b) => mondayOf(b.date)))].sort(), nextWeek) },
 
   // ----- Life (food and gym together) -----
-  { id: 'double_agent', cat: 'life', art: '🕵️', name: 'Double Agent', tiers: [1, 25, 100], unit: 'days', hint: 'Log food and a workout on the same day ({n}).',
+  { id: 'double_agent', cat: 'life', art: '🕵️', name: 'Double Agent', tiers: [1, 25, 100, 200, 300, 500, 750, 1000, 1500, 2000], unit: 'days', hint: 'Log food and a workout on the same day ({n}).',
     flavour: 'Operating in both the kitchen and the gym. Your cover is excellent.', value: (c) => new Set(c.workouts.map((w) => w.date).filter((d) => c.days.has(d))).size },
-  { id: 'perfect_day', cat: 'life', art: '🌟', name: 'Perfect Day', tiers: [1, 10, 25], unit: 'days', hint: 'Workout + protein goal + calories on target, same day ({n}).',
+  { id: 'perfect_day', cat: 'life', art: '🌟', name: 'Perfect Day', tiers: [1, 10, 25, 50, 100, 200, 300, 400, 500, 1000], unit: 'days', hint: 'Workout + protein goal + calories on target, same day ({n}).',
     flavour: 'Just a perfect day. Feed the muscles, hit the gym, and then go home.',
     value: (c) => new Set(c.workouts.map((w) => w.date).filter((d) => c.proteinHit(c.days.get(d)) && c.onTarget(c.days.get(d)))).size },
-  { id: 'old_timer', cat: 'life', art: '🎂', name: 'Old Timer', tiers: [30, 100, 365], unit: 'days', hint: 'Use the app for {n} days.',
+  { id: 'old_timer', cat: 'life', art: '🎂', name: 'Old Timer', tiers: [30, 100, 365, 500, 730, 1000, 1825, 2555, 3650, 5000], unit: 'days', hint: 'Use the app for {n} days.',
     flavour: 'Remember the early days? When the app had fewer badges? Good times.', value: (c) => (c.firstDate ? dayDiff(c.firstDate, c.today) + 1 : 0) },
-  { id: 'collector', cat: 'life', art: '🗝️', name: 'Completionist-ish', tiers: [10, 25, 40], unit: 'badges', hint: 'Earn {n} different badges.',
+  { id: 'collector', cat: 'life', art: '🗝️', name: 'Completionist-ish', tiers: [10, 25, 40, 50, 60, 66], unit: 'badges', hint: 'Earn {n} different badges.',
     flavour: 'Gotta catch... most of them. A respectable amount. Lots.', value: (c) => c._badgeCount || 0 },
 
   // ----- Secret -----
@@ -315,7 +342,7 @@ const BADGES = [
     flavour: 'Ten cookies logged. C is for cookie, and that is good enough for us.', value: (c) => (c.cookies >= 10 ? 1 : 0) },
   { id: 'palindrome', cat: 'secret', secret: true, art: '🔢', name: 'Palindrome', tiers: [1], riddle: 'Read it forwards. Read it backwards.',
     flavour: 'A workout volume that reads the same both ways. Was it a car or a cat I saw? It was a squat.',
-    value: (c) => c.workouts.filter((w) => { const v = String(Math.round(w.volume)); return v.length >= 4 && v === [...v].reverse().join(''); }).length },
+    value: (c) => c.workouts.filter((w) => { const v = String(Math.round(fromKg(w.volume, c.unit))); return v.length >= 4 && v === [...v].reverse().join(''); }).length },
   { id: 'vampire', cat: 'secret', secret: true, art: '🧛', name: 'Vampire Hours', tiers: [1], riddle: 'The iron is coldest at the darkest hour.',
     flavour: 'A workout started between 11 p.m. and 4 a.m. Do you even own a coffin?', value: (c) => c.workouts.filter((w) => w.hour != null && (w.hour >= 23 || w.hour < 4)).length },
   { id: 'fasted_pr', cat: 'secret', secret: true, art: '🔥', name: 'Fasted & Furious', tiers: [1], riddle: 'Empty tank. Full send.',
@@ -351,7 +378,7 @@ function evaluate(ctx) {
     if (tier) out.set(b.id, tier);
   };
   ctx._values = {};
-  for (const b of BADGES) if (b.id !== 'collector') run(b);
+  for (const b of BADGES) if (b.id !== 'collector') run(inUnit(b, ctx.unit));
   const stored = new Set(db.prepare('SELECT DISTINCT badge FROM fun_badges').all().map((r) => r.badge));
   ctx._badgeCount = new Set([...stored, ...out.keys()]).size;
   run(BADGE_BY_ID.get('collector'));
@@ -390,7 +417,7 @@ const LEVEL_TITLES = [
   [6, 'Macro Tinkerer'], [7, 'Iron Curious'], [8, 'Broccoli Botherer'], [9, 'Plate Collector'], [10, 'Certified Unit'],
   [12, 'Gains Goblin'], [14, 'Barbell Bard'], [16, 'Kitchen Alchemist'], [18, 'Deadlift Druid'], [20, 'Absolute Unit'],
   [23, 'Protein Paladin'], [26, 'Iron Monk'], [30, 'Legend of the Fridge'], [35, 'Mythical Beast'], [40, 'Final Boss'],
-  [50, 'Ascended Being'], [75, 'Cosmic Entity'],
+  [50, 'Ascended Being'], [60, 'Fridge Singularity'], [75, 'Cosmic Entity'], [90, 'Protein Nebula'], [110, 'Heat Death Survivor'], [130, 'Author of Gravity'],
 ];
 const titleFor = (level) => LEVEL_TITLES.filter(([l]) => l <= level).pop()[1];
 const stepFor = (level) => 100 + 40 * (level - 1); // XP from `level` to `level + 1`
@@ -403,7 +430,7 @@ function xpOf(ctx) {
     ctx.days.size * 10 + fasts * 15
     + ctx.dayList.filter(ctx.proteinHit).length * 5 + ctx.dayList.filter(ctx.onTarget).length * 5
     + ctx.workouts.length * 40 + ctx.bySet.size * 15 + ctx.goalWeeks.length * 50
-    + ctx.bw.length * 3 + badgeXp,
+    + ctx.timed.filter((f) => f.duration_s >= 12 * 3600).length * 10 + ctx.bw.length * 3 + badgeXp,
   );
 }
 function levelOf(xp) {
@@ -438,7 +465,7 @@ function rhythm(ctx) {
   return {
     gym: { ...track(gw, bestGoalRun(ctx), (ws) => ctx.perWeek.get(ws) || 0), goal: ctx.weeklyGoal },
     food: { ...track(lw, longestRun([...lw].sort(), nextWeek), (ws) => logged.get(ws) || 0), goal: 5 },
-    fast: { ...track(fw, longestRun([...fw], nextWeek), (ws) => [...ctx.fasted].filter((d) => mondayOf(d) === ws).length), goal: 1 },
+    fast: { ...track(fw, longestRun([...fw], nextWeek), (ws) => new Set([...ctx.fasted, ...ctx.longFasts.map((f) => f.date)].filter((d) => mondayOf(d) === ws)).size), goal: 1 },
   };
 }
 
@@ -460,6 +487,8 @@ function totals(ctx) {
     entries: ctx.foods.length,
     food_days: ctx.days.size,
     fasts: [...ctx.fasted].filter((d) => d <= ctx.today).length,
+    fast_hours: ctx.spans.reduce((a, s) => a + s.seconds, 0) / 3600,
+    longest_fast_s: longestSpan(ctx.spans)?.seconds || 0,
     weigh_ins: ctx.bw.length,
     distinct_foods: ctx.nameCount.size,
     first_date: ctx.firstDate,
@@ -492,6 +521,15 @@ function moments(ctx, after, b) {
   if (after === 'fast' && b.fasted === true && typeof b.date === 'string' && ctx.fasted.has(b.date)) {
     const month = [...ctx.fasted].filter((d) => d.slice(0, 7) === b.date.slice(0, 7)).length;
     fire(`fast:${b.date}`, 2, 'fast', { month, total: [...ctx.fasted].length });
+  }
+  if (after === 'fast' && Number.isInteger(b.fast_id)) {
+    const f = ctx.timed.find((x) => x.id === b.fast_id);
+    const best = longestSpan(ctx.spans)?.seconds || 0;
+    const prev = longestSpan(fastSpans(ctx.today, ctx.tz, { except: b.fast_id }))?.seconds || 0;
+    if (f && f.duration_s >= 12 * 3600) {
+      if (prev > 0 && best > prev && f.duration_s >= prev) fire(`fastbest:${f.id}`, 3, 'fast_best', { s: f.duration_s, prev });
+      else fire(`timedfast:${f.id}`, 2, 'fast_done', { s: f.duration_s, goal: hitTarget(f) ? f.goal_hours : null });
+    }
   }
   if (after === 'open') {
     const yd = addDays(ctx.today, -1);
@@ -534,7 +572,8 @@ function moments(ctx, after, b) {
 
 /* ---------- client shapes ---------- */
 
-function badgeOut(b, rows, ctx) {
+function badgeOut(def, rows, ctx) {
+  const b = inUnit(def, getSettings().weight_unit);
   const tiers = rows.filter((r) => r.badge === b.id).sort((x, y) => x.tier - y.tier);
   const top = tiers[tiers.length - 1];
   const tier = top?.tier || 0;
@@ -553,10 +592,16 @@ function badgeOut(b, rows, ctx) {
     progress: hidden || !ctx ? null : { value: Math.round((ctx._values[b.id] || 0) * 10) / 10, next, unit: b.unit || null },
   };
 }
+/** A badge as it reads for someone lifting in `unit` (weight badges have their own pound ladders). */
+const inUnit = (b, unit) => (unit === 'lb' && b.lb ? { ...b, ...b.lb, unit: 'lb' } : b);
+
 function fmtThreshold(n, unit) {
   if (unit === 'kg' && n >= 1000) return `${(n / 1000).toLocaleString('en-US')} t`;
   if (unit === 'kg') return `${n} kg`;
-  if (unit === 'km') return `${n} km`;
+  if (unit === 'lb') return `${n.toLocaleString('en-US')} lb`;
+  if (unit === 'km') return `${n.toLocaleString('en-US')} km`;
+  if (unit === 'h') return `${n.toLocaleString('en-US')} hours`;
+  if (unit === 'kcal') return n >= 1e6 ? `${n / 1e6}M kcal` : `${n / 1000}k kcal`;
   return n.toLocaleString('en-US');
 }
 function freshOut(fresh) {

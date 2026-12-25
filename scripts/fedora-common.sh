@@ -16,7 +16,9 @@ step() { printf '\n%s[%s/%s] %s%s\n' "$C_CYAN" "$1" "$TOTAL" "$2" "$C_OFF"; }
 ok()   { printf '      %sOK: %s%s\n' "$C_GREEN" "$*" "$C_OFF"; }
 info() { printf '      %s\n' "$*"; }
 note() { printf '      %sNOTE: %s%s\n' "$C_YELLOW" "$*" "$C_OFF"; }
+# update.sh defines on_fail to pass the message on to the app.
 fail() {
+  if declare -F on_fail >/dev/null; then on_fail "$1"; fi
   printf '\n%sPROBLEM: %s\n%s%s\n' "$C_RED" "$1" "${2:-Fix the problem above, then run the same command again. That is always safe.}" "$C_OFF" >&2
   exit 1
 }
@@ -63,6 +65,43 @@ install_packages() {
   (cd "$ROOT" && PATH="$(dirname "$node"):$PATH" "$npm" install --omit=dev --no-save --no-audit --no-fund) || return 1
   chmod go-w,a+rx "$ROOT"
   chmod -R go-w,a+rX "$ROOT/server" "$ROOT/public" "$ROOT/node_modules" "$ROOT/package.json"
+  # These run as administrator (by hand, or from the update button): nobody else may change them.
+  chmod -R go-w "$ROOT/scripts" "$ROOT/install.sh" "$ROOT/update.sh"
+  if [ -d "$ROOT/.git" ]; then chmod -R go-w "$ROOT/.git"; fi
+}
+
+# The "Update now" button in Settings. The app may not change its own code, so it only leaves an empty file in data/;
+# systemd sees the file and runs update.sh as root, which removes it and never reads it. See server/update.js.
+UPDATER=$SERVICE-update
+install_updater() {
+  rm -rf -- "$ROOT/data/update-request"
+  cat >"/etc/systemd/system/$UPDATER.service" <<UNIT || return 1
+# Written by install.sh; changes here are overwritten the next time it runs.
+[Unit]
+Description=Update Mel's Workshop (asked for in the app)
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $ROOT/update.sh
+Environment=HOME=/root GIT_TERMINAL_PROMPT=0 WORKSHOP_UPDATE_STATUS=/run/$UPDATER/status
+RuntimeDirectory=$UPDATER
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=20min
+UNIT
+  cat >"/etc/systemd/system/$UPDATER.path" <<UNIT || return 1
+# Written by install.sh; changes here are overwritten the next time it runs.
+[Unit]
+Description=Watch for an update request from Mel's Workshop
+
+[Path]
+PathExists=$ROOT/data/update-request
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload && systemctl enable "$UPDATER.path" && systemctl restart "$UPDATER.path"
 }
 
 # Restarts the service and waits until the app itself answers.
