@@ -64,6 +64,7 @@ public/js/core.js    Shared helpers (api, esc, toast, sheets, dates, settings ca
 public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
 public/js/food/amount.js   Reads, scales and compares food amounts (pure functions, imported by the server too)
+public/js/gym/plates.js    Plate calculator maths in the gym unit (pure functions); plate-sheet.js is its sheet
 public/js/gym/superset.js  Superset grouping, moving and rest rules (pure functions, imported by the server too)
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
                      fixes, "your usual" tags, clarifying questions), favorites.js (favourites, Quick log manage sheet),
@@ -141,12 +142,13 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-24: v0.5.0. Longer badge ladders (up to 10 tiers, 70 badges), lifetime calories (Trends sheet and Trophies), and the fast timer.
   Checked with `scripts/test-fasting.mjs` and in headless Chromium at 360 px, on demo data and on a database from v0.4.0.
   **Not tried:** a real phone. There is no notification when a fast reaches its target.
-- 2026-12-25: v0.6.0. Food amounts drive the nutrition (- / + and weight on every food in the review sheet, same in the edit form; see
+- 2026-12-25: v0.6.0. Barbell plate calculator (weights icon on barbell lifts in a workout, and in every strength exercise's menu; bar and
+  available plates are remembered on the phone per unit). Food amounts drive the nutrition (- / + and weight on every food in the review sheet, same in the edit form; see
   "Food amounts"), the AI splits a plate into its parts with a weight each, and supersets (see "Supersets"). Checked with
   `scripts/test-amounts.mjs` and in headless Chromium at 360 px on a database from v0.5.0, with a stand-in for the AI.
   **Not tried:** how the real model follows the new plate / weight instructions (no API key on the dev machine), a real phone.
 - Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker,
-  barbell plate calculator, rest-timer notification while the app is in the background (the vibration only
+  rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
 
 ## Notifications

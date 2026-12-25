@@ -1,9 +1,10 @@
-// Checks for food amounts (public/js/food/amount.js) and supersets (public/js/gym/superset.js).
+// Checks for food amounts (public/js/food/amount.js), supersets and plates (public/js/gym/superset.js, plates.js).
 // Run: node scripts/test-amounts.mjs
 import assert from 'node:assert/strict';
 import {
   parseAmount, formatAmount, withCount, withGrams, stepAmount, compareAmounts, tidyAmount, isCorrection, matchRemembered, scaleNutrients,
 } from '../public/js/food/amount.js';
+import { loadBar, sideText, isBarLift, PLATES } from '../public/js/gym/plates.js';
 import { tidySupersets, moveInList, toggleLink, setGroup, supersetLabels, afterSet } from '../public/js/gym/superset.js';
 
 let n = 0;
@@ -131,5 +132,25 @@ check('rest only after a round', () => {
   assert.deepEqual(step('b', { b: 1 }), ['a', false]); // started with the second one
   assert.deepEqual(step('b', { a: 2, b: 3 }, { a: 2, b: 4 }), ['b', true]); // a has no sets left
   assert.deepEqual(step('b', { a: 3, b: 3 }, { a: 3, b: 3 }), [null, true]);
+});
+check('plates on each side', () => {
+  const lb = (w, bar = 45, plates = PLATES.lb) => { const r = loadBar(w, bar, plates, 'lb'); return r && [sideText(r.side), r.total, r.exact]; };
+  assert.deepEqual(lb(185), ['45 + 25', 185, true]);
+  assert.deepEqual(lb(225), ['2 × 45', 225, true]);
+  assert.deepEqual(lb(135), ['45', 135, true]);
+  assert.deepEqual(lb(45), ['', 45, true]);
+  assert.deepEqual(lb(20), ['', 45, false]);
+  assert.deepEqual(lb(187), ['45 + 25', 185, false]);
+  assert.deepEqual(lb(189), ['45 + 25 + 2.5', 190, false]);
+  assert.deepEqual(lb(115, 45, [45, 25, 10, 5, 2.5]), ['25 + 10', 115, true]);
+  assert.deepEqual(lb(185, 45, []), ['', 45, false]);
+  assert.deepEqual(lb(95, 45, [45, 10]), ['2 × 10', 85, false]);
+  const kg = loadBar(82.5, 20, PLATES.kg, 'kg');
+  assert.deepEqual([sideText(kg.side), kg.total, kg.exact], ['25 + 5 + 1.25', 82.5, true]);
+  for (const bad of [null, 0, -5, NaN, 99999]) assert.equal(loadBar(bad, 45, PLATES.lb, 'lb'), null);
+  // Every loadable weight is loaded exactly.
+  for (let w = 45; w <= 700; w += 5) assert.equal(loadBar(w, 45, PLATES.lb, 'lb').exact, true);
+  assert.deepEqual(['Bench Press', 'Squat', 'Romanian Deadlift', 'Barbell Curl'].map(isBarLift), [true, true, true, true]);
+  assert.deepEqual(['Dumbbell Bench Press', 'Bulgarian Split Squat', 'Leg Press', 'Lat Pulldown'].map(isBarLift), [false, false, false, false]);
 });
 console.log(`${n} checks passed`);

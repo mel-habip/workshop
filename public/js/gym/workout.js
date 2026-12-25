@@ -10,6 +10,8 @@ import {
 } from './common.js';
 import { startRest, stopRest } from './rest.js';
 import { openVoiceLog } from './voice.js';
+import { openPlateSheet } from './plate-sheet.js';
+import { isBarLift } from './plates.js';
 import { tidySupersets, moveInList, setGroup, supersetLabels, afterSet, blockAt } from './superset.js';
 import { MIC_ICON } from '../dictate.js';
 
@@ -174,6 +176,7 @@ function buildCard(st, we) {
         </div>
         <div class="g-add-row">
           <button class="chip g-warm" data-warm aria-pressed="false" title="Mark as warm-up">Warm-up</button>
+          ${!cardio && isBarLift(we.name) ? `<button class="btn btn-icon" data-plates aria-label="Which plates to load">${ICON.plates}</button>` : ''}
           <button class="btn btn-primary grow g-add-btn" data-addset>Add set</button>
         </div>
       </div>` : ''}`;
@@ -195,6 +198,8 @@ function buildCard(st, we) {
   }
   const warm = $('[data-warm]', card);
   if (warm) warm.onclick = () => { setWarm(card, warm.getAttribute('aria-pressed') !== 'true'); card._touched = true; };
+  const plates = $('[data-plates]', card);
+  if (plates) plates.onclick = () => showPlates(st, exId);
   const addBtn = $('[data-addset]', card);
   if (addBtn) addBtn.onclick = () => addFromInputs(st, exId, card);
 
@@ -423,6 +428,16 @@ function renderSets(st, exId) {
   }
 }
 
+/** Plate calculator for the weight now in the inputs. */
+function showPlates(st, exId) {
+  const input = $('[data-in="weight"]', cardOf(st, exId));
+  openPlateSheet({
+    weight: num(input?.value) || null,
+    title: weOf(st, exId).name,
+    onUse: input && ((w) => { input.value = fmtNum(w, 2); cardOf(st, exId)._touched = true; }),
+  });
+}
+
 function fillInputs(card, we, src) {
   const keys = we.kind === 'cardio' ? ['minutes', 'distance'] : ['weight', 'reps'];
   for (const k of keys) {
@@ -598,6 +613,7 @@ function openCardMenu(st, exId) {
       <button class="btn grow" data-move="1" ${moveInList(st.exercises, idx, 1) ? '' : 'disabled'}>${ICON.down} Move down</button>
     </div>
     ${canEdit(st) ? `<button class="btn btn-block g-add-ex" data-superset>${ICON.link} ${inSuperset ? 'Change superset' : 'Superset with...'}</button>` : ''}
+    ${we.kind === 'cardio' ? '' : `<button class="btn btn-block g-add-ex" data-plates-menu>${ICON.plates} Plate calculator</button>`}
     <div class="subtitle">Rest timer for this exercise</div>
     <div class="row wrap g-tight">
       <button class="chip${we.rest_seconds ? '' : ' active'}" data-rest="">Default (${def}s)</button>
@@ -612,6 +628,8 @@ function openCardMenu(st, exId) {
     </div>`);
 
   for (const b of $$('[data-move]', sheet)) b.onclick = () => { closeSheet(); moveExercise(st, exId, Number(b.dataset.move)); };
+  const pl = $('[data-plates-menu]', sheet);
+  if (pl) pl.onclick = () => showPlates(st, exId);
   const ss = $('[data-superset]', sheet);
   if (ss) ss.onclick = () => openSupersetSheet(st, exId);
   for (const b of $$('[data-rest]', sheet)) {

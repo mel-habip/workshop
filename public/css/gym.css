@@ -355,3 +355,16 @@ body.has-rest #toast-root { bottom: calc(var(--tabbar-h) + 48px + var(--s3) + en
 .g-rt-link::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .g-rt-link svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .g-rt-link.on { color: var(--protein); font-weight: 600; }
+
+/* Plate calculator: one side of the bar */
+.g-plates { display: flex; flex-direction: column; gap: var(--s1); min-height: 120px; justify-content: center; }
+.g-bar { display: flex; align-items: center; justify-content: center; gap: 3px; height: 88px; overflow: hidden; }
+.g-bar b {
+  display: grid; place-items: center; flex: 0 1 34px; min-width: 14px; border-radius: 6px; font-size: 12px;
+  color: var(--text); background: color-mix(in srgb, var(--protein) 34%, var(--surface-2)); border: 1px solid color-mix(in srgb, var(--protein) 55%, var(--border));
+}
+.g-bar i { flex: none; height: 8px; border-radius: 3px; background: var(--muted); }
+.g-bar-rod { width: 64px; }
+.g-bar-end { width: 26px; }
+.g-plates-text { text-align: center; font-size: 17px; }
+.g-plates-note { text-align: center; color: var(--warn); }
