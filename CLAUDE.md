@@ -6,7 +6,8 @@ A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicate
 ## What it does
 
 1. **Food tracker** (built): log meals by typing, photo or barcode. Claude Haiku estimates calories,
-   protein, carbs, fat, fibre, sugar and a 1-10 healthiness score. Barcodes use the free Open Food
+   protein, carbs, fat, fibre, sugar and a 1-10 healthiness score; generic foods take their numbers from the USDA list
+   shipped with the app. Barcodes use the free Open Food
    Facts API (no AI cost).
 2. **Gym tracker** (built): log every workout as sets of weight x reps (or minutes/distance for cardio).
 3. **Habit tracker**: wanted, but explicitly out of scope until Mel decides what it should be.
@@ -15,7 +16,8 @@ A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicate
 
 - **AI cost under $10 per year.** The API is called only when Mel taps something (food analysis, a message
   to Pip, Pip's weekly recap, gym "Say sets", Coach review, routine builder), always through `askModel` in
-  `server/ai.js`, on Haiku at low effort. Never
+  `server/ai.js`, on Haiku at low effort. The one
+  exception (Mel, 2026-12-30): food analysis runs at medium effort, then may make one more low-effort call to pick database entries. Never
   add AI calls to page loads or background jobs. Re-logging a past food must not call the AI.
 - **No technical chores for Mel.** One installer script (`install.sh` on Fedora, `install.bat` on Windows) does everything on the laptop.
   Anything new that needs setup goes into that script, not into a list of commands.
@@ -43,9 +45,10 @@ server/fasting.js    Fast timer API, and fastSpans(): stretches without food, fr
 server/gym.js        Gym API handlers (exercises, workouts, sets, routines, PRs, overview, body weight);
                      index.js calls registerGymRoutes(route, helpers), which also registers gym-ai.js
 server/gym-ai.js     Gym AI (on tap only): parse spoken/typed sets, Coach review (8-week digest), routine drafts
+server/usda.js       The food database step: search of server/usda-foods.tsv.gz and the sums (see "Food database")
 server/progression.js  Progression rules (no AI, pure functions; the rules are documented at the top of the file)
 server/db.js         Schema + in-place migrations, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
-server/ai.js         analyzeFood({text, image, answers, usuals}) -> { items, questions }; records token cost in ai_usage; enforces the monthly budget
+server/ai.js         analyzeFood({text, image, answers, usuals}) -> { items, questions }, pickReferences(list); records token cost in ai_usage; enforces the monthly budget
 server/update.js     The "Update now" button: leaves a request file for systemd, reads the updater's status (see "Update button")
 server/admin.js      Settings-tab backend: usage analytics, data overview, daily backups, exports, clean-up, about
 server/assistant.js  Pip, the chat assistant: persona (top of file), data digest, pattern detection, tools (read + log),
@@ -65,6 +68,7 @@ public/js/core.js    Shared helpers (api, esc, toast, sheets, dates, settings ca
 public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
 public/js/food/amount.js   Reads, scales and compares food amounts (pure functions, imported by the server too)
+public/js/food/check.js    "Do the numbers add up?" warnings (pure function, no AI) for the review sheet and food form
 public/js/gym/plates.js    Plate calculator maths in the gym unit (pure functions); plate-sheet.js is its sheet
 public/js/gym/superset.js  Superset grouping, moving and rest rules (pure functions, imported by the server too)
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
@@ -78,7 +82,7 @@ public/js/dictate.js Shared Web Speech dictation helper (wireMic, startDictation
 public/manifest.webmanifest, sw.js, icons/   PWA install support. Logo: "Curls" (Mel's pick, 2026-12-23), source `icons/curls.svg`; the PNGs are
                      browser renders of it (192 and 512 with 22% rounded corners, maskable full-bleed). Chrome only notices a
                      changed icon when its file name changes, so a new logo needs new file names.
-scripts/             Installer helpers, demo data and checks
+scripts/             Installer helpers, demo data, checks, and build-food-db.mjs (refreshes the USDA list)
 install.sh, update.sh   Fedora installer / updater (shared functions in scripts/fedora-common.sh)
 install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 ```
@@ -163,6 +167,9 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-30: v0.7.0. Badge sheets say "How you got it" (what it asked, the day, what did it), and an XP history screen (`#xp`, from the
   level card on Trophies). Every badge value and the XP total were unchanged on demo data. Checked with `scripts/test-fun.mjs` and in
   headless Chromium at 360 px. **Not tried:** a real phone.
+- 2026-12-30: v0.8.0. More accurate food analysis: medium effort, the USDA food database, and a "Check this" warning when numbers do not add
+  up. Checked with `scripts/test-food-db.mjs` and in headless Chromium at 360 px against a fake model API (no API key). **Not tried:** the real
+  model, so how good its search words and picks are, what an analysis now costs, and how long it takes.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -251,7 +258,8 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
 - `GET /api/food?date=YYYY-MM-DD` -> `{ date, entries: [entry], totals: { calories, protein, carbs, fat, fiber, sugar, health_score }, fasted: bool }`
   (`totals.health_score` is the calorie-weighted average, or null with no entries)
 - `POST /api/food/analyze` body `{ text?, image?, answers? }` (`image` is a `data:image/jpeg;base64,...` URL; text with an
-  image is Mel's description of the photo) -> `{ items: [item + { usual, memory_id? }], questions: [{ question, options }] }`.
+  image is Mel's description of the photo) -> `{ items: [item + { usual, memory_id?, reference? }], questions: [{ question, options }] }`.
+  `reference` is the USDA food the numbers came from (shown in the review sheet, not saved).
   Does not save. `usual: true` means the item came from food memory (the server forces the remembered name and the
   remembered numbers, scaled when the amounts can be compared). `questions` (0-2, each with 2-4 short options)
   only for vague, calorie-dense input; the client re-runs once with `answers: [{ question, answer }]`, which never asks again.
@@ -272,6 +280,13 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
 - `GET /api/food/lifetime` -> `{ calories, protein, entries, days, since }` everything ever logged, added up (`since` = first date or null).
 - `GET /api/food/barcode/:code` -> `{ name, brand, serving_g, per100: { calories, protein, carbs, fat, fiber, sugar }, health_score, health_note }`
   or 404 when Open Food Facts has no such product. `serving_g` may be null.
+
+Food database (`server/usda.js`, `server/usda-foods.tsv.gz`): USDA FoodData Central SR Legacy (2018-04) + FNDDS (2024-10-31), 12,727
+foods per 100 g, public domain, no key and no network. The estimate gives each item search words (`lookup`, empty for branded or restaurant
+food and numbers Mel said himself) and `grams`; the server takes the 12 closest entries by words, a second call picks the same food or none,
+and the server works out the numbers. Skipped for usual foods (Mel's numbers win, including accepted earlier estimates). An entry whose
+calories are over 1.7x off the estimate (and by more than 30 per 100 g) is refused, which catches dry-for-cooked. Health score and note stay
+the AI's. If the second call fails, the estimate stands. Pip's `log_food` does not use it. Each analysis can now record two `ai_usage` rows.
 
 Food amounts (`public/js/food/amount.js`): `quantity` stays one text field, read as a count plus a total weight, e.g. `1 block (500 g)`,
 `2 large (100 g)`, `200 g`; the AI is told to always include the weight. Changing the count or the weight scales every nutrient.

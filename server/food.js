@@ -3,7 +3,8 @@ import { writeFile, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { db, photoDir } from './db.js';
-import { analyzeFood, AiError } from './ai.js';
+import { analyzeFood, pickReferences, AiError } from './ai.js';
+import { checkAgainstReference } from './usda.js';
 import { isCorrection, matchRemembered, scaleNutrients } from '../public/js/food/amount.js';
 
 const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
@@ -285,7 +286,9 @@ export function registerFoodRoutes(route, h) {
     const said = [hasText ? text : '', ...replies.map((a) => a.answer)].join(' ');
     try {
       const res = await analyzeFood({ text: hasText ? text : undefined, image: hasImage ? image : undefined, answers: replies, usuals });
-      return { items: applyUsuals(res.items, usuals, said), questions: res.questions };
+      // Mel's own numbers come first; whatever is not one of his usuals is checked against the food database.
+      const items = await checkAgainstReference(applyUsuals(res.items, usuals, said), pickReferences);
+      return { items, questions: res.questions };
     } catch (err) {
       if (err instanceof AiError) throw new HttpError(err.status, err.message);
       throw err;

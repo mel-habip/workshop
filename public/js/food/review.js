@@ -12,6 +12,7 @@ import { wireMic, abortDictation } from '../dictate.js';
 import {
   parseAmount, formatAmount, fmtGrams, stepAmount, withGrams, scaleNutrients, isCorrection,
 } from './amount.js';
+import { checkNumbers } from './check.js';
 
 /**
  * A food in the sheet. orig: as estimated, to tell a fix from a bigger or smaller helping. amt: the amount, read.
@@ -23,12 +24,14 @@ function reviewItem(it, orig = null, origUsual = false) {
   item.base = { ...item };
   item.k = 1;
   item.orig = orig || { ...toItem(it) };
+  item.reference = it.reference || null; // the USDA food its numbers come from
   item.origUsual = orig ? origUsual : it.usual === true;
   return mark(item);
 }
 function mark(item) {
   item.corrected = isCorrection(item.orig, item);
   item.usual = item.origUsual && !item.corrected;
+  item.warning = checkNumbers(item);
   return item;
 }
 function setAmount(item, amt, factor) {
@@ -218,6 +221,8 @@ export function openReviewSheet(res, draft, ctx) {
             <span class="num food-review-kcal"><strong data-kcal></strong> <span class="small muted">kcal</span></span>
           </span>
           <span class="food-entry-meta small" data-macros></span>
+          <span class="food-check small" data-check hidden></span>
+          <span class="food-ref small muted" data-ref hidden></span>
           ${it.health_score !== null || it.health_note ? `
             <span class="food-review-note small">${healthBadge(it.health_score)}<span class="muted">${esc(it.health_note || '')}</span></span>` : ''}
         </button>
@@ -238,6 +243,13 @@ export function openReviewSheet(res, draft, ctx) {
     if (!row) return;
     $('[data-kcal]', row).textContent = kcal(it.calories);
     $('[data-macros]', row).innerHTML = macroLine(it);
+    const check = $('[data-check]', row);
+    check.hidden = !it.warning;
+    check.textContent = it.warning ? `Check this: ${it.warning}` : '';
+    // Once Mel changes the food, the numbers are no longer the database's.
+    const ref = $('[data-ref]', row);
+    ref.hidden = !it.reference || it.corrected;
+    ref.textContent = it.reference ? `USDA: ${it.reference}` : '';
     const tag = $('[data-tag]', row);
     tag.hidden = !it.corrected && !it.usual;
     tag.className = `food-tag ${it.corrected ? 'is-edited' : 'is-usual'}`;

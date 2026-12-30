@@ -68,7 +68,7 @@ Settings -> AI usage has a monthly budget (default $0.80). Once this month's AI 
 
 ## What it costs
 
-The AI features use Claude Haiku: a fraction of a cent per logged meal or chat message. The monthly cap in Settings keeps a year under $10. Barcode scans and re-logging a food you have eaten before are free. Tailscale and everything else is free.
+The AI features use Claude Haiku: a fraction of a cent per logged meal or chat message. The monthly cap in Settings keeps a year under $10. Numbers for plain foods come from USDA FoodData Central (U.S. Department of Agriculture, fdc.nal.usda.gov), which is stored with the app. Barcode scans and re-logging a food you have eaten before are free. Tailscale and everything else is free.
 
 ## Troubleshooting
 

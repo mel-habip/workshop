@@ -2,6 +2,7 @@
 // Everything from the user, the AI or Open Food Facts goes through esc() before it reaches innerHTML.
 import { esc, $, $$, toast, fmtNum, healthClass } from '../core.js';
 import { parseAmount, formatAmount, fmtGrams, withGrams, stepAmount, compareAmounts, tidyAmount, scaleNutrients } from './amount.js';
+import { checkNumbers } from './check.js';
 
 export const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
 export const MEAL_LABEL = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snack' };
@@ -140,6 +141,7 @@ export function foodFieldsHtml(v = {}) {
       </label>
     </div>
     <p class="small muted" data-amount-hint hidden></p>
+    <p class="food-check small" data-check hidden></p>
     <div class="food-fields-grid">
       ${NUM_FIELDS.map(([k, label, mode, dot]) => `
         <label class="field"><span>${dot ? macroIcon(dot) : ''}${label}</span>
@@ -184,6 +186,18 @@ export function wireFoodForm(root, v = {}, { onScale } = {}) {
     onScale?.(now);
   }
   function say(text) { hint.textContent = text; hint.hidden = !text; }
+  /** Point out numbers that do not add up, as they are typed. */
+  function check() {
+    const typed = (key) => typedNumber(field(key).value) ?? 0;
+    const now = scaleNutrients(base, k);
+    const warning = checkNumbers({
+      name: field('name').value, quantity: qty.value, fiber: now.fiber, sugar: now.sugar,
+      calories: typed('calories'), protein: typed('protein'), carbs: typed('carbs'), fat: typed('fat'),
+    });
+    const el = $('[data-check]', root);
+    el.textContent = warning ? `Check this: ${warning}` : '';
+    el.hidden = !warning || !typed('calories'); // nothing to judge while the form is still being filled in
+  }
   /** The amount was changed with a button or the weight field. */
   function settle(next, factor) {
     amt = next;
@@ -238,6 +252,9 @@ export function wireFoodForm(root, v = {}, { onScale } = {}) {
     };
   }
   showWeight();
+  check();
+  root.addEventListener('input', check);
+  root.addEventListener('click', check);
 
   return {
     read() {
