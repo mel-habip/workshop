@@ -30,6 +30,8 @@
     3. plateau  4+ sessions, and the best estimated 1RM (Epley) of the last 3 is no better than the best of up to
                 5 sessions before them: say so and suggest a reset to 90% of the top weight to build back up.
                 Bodyweight uses the best single-set reps instead of e1RM and suggests slower reps or added weight.
+       A drop of 6%+ in top weight (a reset, a break) starts over: only sessions since then are compared, and no
+       reset is suggested until the weight from before the drop is back. Every rep hit on the lighter day: rule 5.
     4. hold     The top weight dropped, or it stayed the same and the total reps at it fell: hold the weight, win the reps back.
     5. repeat   The last session hit (but the one before was lighter, or there is only one): do it once more, then go up.
     6. hold     Otherwise (last session missed some reps): same weight, chase T on every set.
@@ -55,6 +57,7 @@ const GAP_LONG = 42;
 const PLATEAU_MIN = 4; // sessions needed before a plateau can be called
 const PLATEAU_RECENT = 3; // sessions that must fail to improve on the ones before
 const PLATEAU_LOOKBACK = 5; // how many earlier sessions the recent ones are compared with
+const RESET_DROP = 0.94; // a top weight this far under the previous one counts as starting over
 
 const BIG_LOWER = /squat|deadlift|leg press|hip thrust|\brdl\b|good morning|hack/i;
 const NOT_BIG = /split|bulgarian|goblet|single|lunge|pistol|jump|sissy/i;
@@ -149,10 +152,18 @@ function strength(hist, gap, name, plan, unit) {
     return { type: 'up', text: `Try ${fmt(w)} × ${T} · hit ${n}×${T} @ ${fmt(last.top)} twice`, fill: { weight: w, reps: T } };
   }
 
-  // 3. Plateau: the last few sessions never beat the best before them.
-  if (st.length >= PLATEAU_MIN) {
-    const recent = st.slice(-PLATEAU_RECENT);
-    const before = st.slice(-PLATEAU_RECENT - PLATEAU_LOOKBACK, -PLATEAU_RECENT);
+  // 3. Plateau: the last few sessions never beat the best before them. A clear drop in weight (a reset, a break)
+  // starts over: no further reset is suggested until that weight is back, or following the advice would
+  // spiral down (100, 90, 80...).
+  let reset = 0; // index of the first session since the last clear drop
+  for (let i = st.length - 1; i > 0 && !bw; i--) {
+    if (st[i].top <= st[i - 1].top * RESET_DROP) { reset = i; break; }
+  }
+  const since = st.slice(reset);
+  const builtBack = !reset || max(since.map((s) => s.top)) >= st[reset - 1].top;
+  if (builtBack && since.length >= PLATEAU_MIN) {
+    const recent = since.slice(-PLATEAU_RECENT);
+    const before = since.slice(-PLATEAU_RECENT - PLATEAU_LOOKBACK, -PLATEAU_RECENT);
     const metric = (s) => (bw ? s.bestReps : s.e1rm);
     const bestBefore = max(before.map(metric));
     if (max(recent.map(metric)) <= bestBefore + 1e-9) {
@@ -174,8 +185,9 @@ function strength(hist, gap, name, plan, unit) {
 
   const fill = { weight: bw ? null : last.top, reps: T };
   const w = bw ? 'BW' : fmt(last.top);
-  // 4. Reps fell at the same weight (or the weight dropped): hold.
-  if (prev && (last.top < prev.top || (last.top === prev.top && last.total < prev.total))) {
+  // 4. Reps fell at the same weight (or the weight dropped): hold. A clear drop with every rep hit goes to 5.
+  const cleanReset = reset > 0 && reset === st.length - 1 && hit(last);
+  if (prev && !cleanReset && (last.top < prev.top || (last.top === prev.top && last.total < prev.total))) {
     const why = last.top < prev.top ? `down from ${fmt(prev.top)} last time` : `reps dipped ${repsList(prev)} → ${repsList(last)}`;
     return { type: 'hold', text: `Hold ${w} × ${T} · ${why}`, fill };
   }

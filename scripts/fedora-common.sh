@@ -104,7 +104,17 @@ UNIT
   systemctl daemon-reload && systemctl enable "$UPDATER.path" && systemctl restart "$UPDATER.path"
 }
 
-# Restarts the service and waits until the app itself answers.
+# The server answering is not enough: one broken screen file would leave no "Update now" button to fix it with.
+# Only a clear "broken" (exit 3) counts; a check that could not run must not stop updates for good.
+app_is_whole() {
+  local node code=0
+  [ -f "$ROOT/scripts/health-check.mjs" ] || return 0 # an older version, after going back
+  node=$(find_node) || return 0
+  timeout 120 "$node" --experimental-vm-modules --no-warnings "$ROOT/scripts/health-check.mjs" "http://127.0.0.1:$1" >&2 || code=$?
+  [ "$code" -ne 3 ]
+}
+
+# Restarts the service, waits until the app itself answers, then checks that all of it is there.
 restart_app() {
   local port i
   port=$(app_port)
@@ -114,7 +124,8 @@ restart_app() {
     # is-active too: something else on the port must not count as the app.
     if systemctl is-active --quiet "$SERVICE" &&
        curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$port/api/status" 2>/dev/null; then
-      return 0
+      app_is_whole "$port"
+      return
     fi
   done
   return 1

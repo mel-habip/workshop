@@ -41,7 +41,7 @@ What it changes on the laptop: installs Node.js and Tailscale, adds the `mels-wo
 
 ## Updating
 
-Fedora: Settings -> About -> **Update now**, or on the laptop `cd /opt/mels-workshop && sudo bash update.sh`. The button appears after `install.sh` has run once with v0.6.0 or later. If a new version does not start, the updater goes back to the previous one.
+Fedora: Settings -> About -> **Update now**, or on the laptop `cd /opt/mels-workshop && sudo bash update.sh`. The button appears after `install.sh` has run once with v0.6.0 or later. If a new version does not start or is incomplete, the updater goes back to the previous one.
 
 Windows: double-click **update.bat**. (With a ZIP download, download a new ZIP and copy its files over the folder, keeping `data` and `.env`.)
 

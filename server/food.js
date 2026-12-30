@@ -312,7 +312,7 @@ export function registerFoodRoutes(route, h) {
     const listed = searchList(q, 25);
     return {
       mine: mine.partial ? [] : mine.foods,
-      foods: listed.foods.map((f) => ({ name: f.name, per100: Object.fromEntries(NUTRIENTS.map((k) => [k, f[k]])), portions: f.portions })),
+      foods: listed.foods.map((f) => ({ name: f.name, per100: Object.fromEntries(NUTRIENTS.map((k) => [k, f[k]])), portions: f.portions, health_score: f.health_score, health_note: f.health_note })),
       partial: listed.partial,
     };
   }
@@ -608,6 +608,11 @@ export function registerFoodRoutes(route, h) {
       const v = Number(n[k]);
       return Number.isFinite(v) ? v : 0;
     };
+    const known = (k) => (n[k] !== undefined && n[k] !== '' && Number.isFinite(Number(n[k])) ? Number(n[k]) : null);
+    // Many products list no energy, or only kJ. Unknown stays null: the app asks, rather than logging 0 kcal.
+    const kj = known('energy-kj_100g') ?? known('energy_100g');
+    let energy = known('energy-kcal_100g') ?? (kj == null ? null : Math.round((kj / 4.184) * 10) / 10);
+    if (energy === 0 && val('proteins_100g') + val('carbohydrates_100g') + val('fat_100g') > 1) energy = null;
     const grade = String(p.nutriscore_grade || '').toLowerCase();
     const score = NUTRI_SCORE[grade] ?? null;
     const serving = Number(p.serving_quantity);
@@ -616,7 +621,7 @@ export function registerFoodRoutes(route, h) {
       brand: p.brands || '',
       serving_g: Number.isFinite(serving) && serving > 0 ? serving : null,
       per100: {
-        calories: val('energy-kcal_100g'),
+        calories: energy,
         protein: val('proteins_100g'),
         carbs: val('carbohydrates_100g'),
         fat: val('fat_100g'),

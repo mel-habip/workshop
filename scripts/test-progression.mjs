@@ -131,6 +131,18 @@ t('no plateau when e1RM rose recently', {
   ],
 }, (o) => assert.notEqual(o.type, 'plateau'));
 
+// --- following the reset advice must not ask for another reset straight away
+const stuck = [100, 100, 100, 100].map((w, i) => sess(`2026-11-0${i + 1}`, [S(w, 5), S(w, 5), S(w, 4)]));
+const sim = (weights, reps = [5, 5, 4]) => [...stuck, ...weights.map((w, i) => sess(`2026-11-1${i}`, reps.map((r) => S(w, r))))];
+const bench = (sessions) => ({ kind: 'strength', name: 'Bench Press', today: '2026-11-20', sessions });
+t('plateau on a long stall', bench(stuck), (o) => { assert.equal(o.type, 'plateau'); assert.equal(o.fill.weight, 90); });
+t('reset taken and hit -> repeat it, not "down from"', bench(sim([90], [5, 5, 5])), (o) => { assert.equal(o.type, 'repeat'); assert.equal(o.fill.weight, 90); });
+for (let k = 1; k <= 6; k++) {
+  t(`${k} sessions after the reset, still missing reps: no lower weight`, bench(sim(Array(k).fill(90))),
+    (o) => { assert.notEqual(o.type, 'plateau'); assert.equal(o.fill.weight, 90); });
+}
+t('built back and stalled again -> plateau again', bench(sim([90, 95, 100, 100, 100, 100])), (o) => assert.equal(o.type, 'plateau'));
+
 // --- bodyweight
 t('bodyweight up: one more rep', {
   kind: 'strength', name: 'Pull-Up', today: '2026-12-17',

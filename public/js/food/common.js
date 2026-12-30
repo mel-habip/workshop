@@ -1,6 +1,7 @@
 // Shared bits of the food screens: constants, icons, formatters, item normalising and the food fields form.
 // Everything from the user, the AI or Open Food Facts goes through esc() before it reaches innerHTML.
 import { esc, $, $$, toast, fmtNum, healthClass } from '../core.js';
+import './health-sheet.js';
 import { parseAmount, formatAmount, fmtGrams, withGrams, stepAmount, compareAmounts, tidyAmount, scaleNutrients } from './amount.js';
 import { checkNumbers } from './check.js';
 
@@ -30,10 +31,12 @@ export const kcal = (n) => Math.round(Number(n) || 0).toLocaleString();
 /** Macro grams: at most one decimal. */
 export const grams = (n) => fmtNum(Number(n) || 0);
 
-export function healthBadge(score, digits = 0) {
+/** The score chip; tapping it explains the score (health-sheet.js). about: { name, note } of what was scored. */
+export function healthBadge(score, digits = 0, about = {}) {
   if (score === null || score === undefined || score === '' || !Number.isFinite(Number(score))) return '';
   const s = Number(score);
-  return `<span class="badge ${healthClass(s)}" title="Healthiness ${esc(fmtNum(s, digits))} out of 10">${esc(fmtNum(s, digits))}</span>`;
+  return `<span class="badge health-tap ${healthClass(s)}" role="button" tabindex="0" data-health="${esc(s)}" data-health-name="${esc(about.name || '')}"
+    data-health-note="${esc(about.note || '')}" aria-label="Health score ${esc(fmtNum(s, digits))} out of 10. Why?">${esc(fmtNum(s, digits))}</span>`;
 }
 
 // Protein = drumstick, carbs = slice of bread, fat = avocado. Filled in the colour of the matching bar.

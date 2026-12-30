@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { checkNumbers } from '../public/js/food/check.js';
-import { buildIndex, checkAgainstReference, fromReference, parseData, DATA_FILE } from '../server/usda.js';
+import { scoreFood, healthNote } from '../public/js/food/health.js';
+import { allFoods, buildIndex, checkAgainstReference, fromReference, parseData, DATA_FILE } from '../server/usda.js';
 import { buildSearch } from '../server/food-search.js';
 import { formatAmount, parseAmount, stepAmount } from '../public/js/food/amount.js';
 
@@ -170,6 +171,51 @@ await check("Pip's foods get Mel's saved numbers, and numbers Mel said are left 
   assert.equal(said.calories, 500);
   assert.ok(!('lookup' in said) && !('stated' in said));
   assert.equal(plain.calories, 240); // no model to choose an entry: the estimate stands
+});
+
+await check('the health score rubric ranks everyday foods as expected', () => {
+  const score = (name) => {
+    const f = allFoods().find((x) => x.name === name);
+    assert.ok(f, `not in the list: ${name}`);
+    return f.health_score;
+  };
+  const range = (name, low, high) => { const s = score(name); assert.ok(s >= low && s <= high, `${name}: ${s}, wanted ${low}-${high}`); };
+  range('Broccoli, raw', 9, 10);
+  range('Apple, raw', 8, 10);
+  range('Chicken, broilers or fryers, breast, meat only, cooked, roasted', 8, 10);
+  range('Bread, whole wheat', 7, 9);
+  range('Bread, white', 4, 6);
+  range('Potato, french fries, fast food', 3, 5);
+  range('Pork bacon, NS as to fresh, smoked or cured, cooked', 1, 2);
+  range('Doughnut, NFS', 1, 2);
+  range('Water, tap', 10, 10);
+  range('Coffee, brewed', 9, 9);
+  range('Soft drink, cola', 1, 3);
+  range('Soft drink, cola, diet', 5, 5);
+  range('Rice, brown, cooked, NS as to fat', 6, 8);
+});
+
+await check('every listed food has a score from 1 to 10 and says why', () => {
+  for (const f of allFoods()) {
+    assert.ok(Number.isInteger(f.health_score) && f.health_score >= 1 && f.health_score <= 10, f.name);
+    assert.ok(f.health_note, f.name);
+  }
+});
+
+await check('unmeasured values neither help nor hurt, and the reasons add up', () => {
+  const plain = scoreFood({ name: 'Thing', kind: 'other', per100: { calories: 100, protein: 1, carbs: 20, fat: 1, fiber: null, sugar: null }, satFat: null, sodium: null });
+  assert.equal(plain.score, 6);
+  assert.match(healthNote(plain), /starts at 6/);
+  const ham = scoreFood({ name: 'Ham', kind: 'processed', per100: { calories: 110, protein: 18, carbs: 1, fat: 3, fiber: 0, sugar: 1 }, satFat: 1, sodium: 1200 });
+  assert.equal(ham.score, 6 + ham.reasons.reduce((a, [points]) => a + points, 0));
+  assert.match(healthNote(ham), /processed meat/);
+});
+
+await check('a food picked from the list brings its own score in place of the estimate\'s', () => {
+  const food = allFoods().find((x) => x.name === 'Broccoli, raw');
+  const out = fromReference({ name: 'Broccoli', quantity: '100 g', calories: 35, protein: 3, carbs: 7, fat: 0, fiber: 2, sugar: 2, health_score: 4, health_note: 'guess' }, food, 100);
+  assert.equal(out.health_score, food.health_score);
+  assert.equal(out.health_note, food.health_note);
 });
 
 rmSync(dir, { recursive: true, force: true });

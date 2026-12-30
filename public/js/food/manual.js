@@ -3,7 +3,7 @@
 import { api, esc, $, $$, openSheet, closeSheet } from '../core.js';
 import {
   ICON, kcal, grams, macroLine, defaultMeal, toItem, mealChipsHtml, wireMealChips, readMeal, busyButton,
-  foodFieldsHtml, wireFoodForm,
+  foodFieldsHtml, wireFoodForm, healthBadge,
 } from './common.js';
 import { isCorrection, scaleNutrients } from './amount.js';
 
@@ -38,7 +38,10 @@ function sizesOf(food, typed) {
 
 /** A listed food in one size, shaped like any other food. */
 function atSize(food, size) {
-  return { name: logName(food.name), quantity: size.quantity, ...scaleNutrients(food.per100, size.g / 100) };
+  return {
+    name: logName(food.name), quantity: size.quantity, ...scaleNutrients(food.per100, size.g / 100),
+    health_score: food.health_score, health_note: food.health_note,
+  };
 }
 
 /** ctx: { save(items, meal, source), done(sheet, message), usuals(), estimate(words) } */
@@ -64,7 +67,7 @@ export function openManualSheet(ctx) {
       <div data-form></div>
       <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(defaultMeal())}</div>
       <button class="btn btn-primary btn-block" type="button" data-save>Log it</button>
-      <p class="small muted" data-note></p>
+      <p class="small muted food-manual-note" data-note></p>
     </div>`);
   wireMealChips(sheet);
   const search = $('[data-search]', sheet);
@@ -82,9 +85,10 @@ export function openManualSheet(ctx) {
     const sizes = picked?.sizes || [];
     sizesEl.hidden = sizes.length < 2;
     sizesEl.innerHTML = sizes.map((s, i) => `<button class="chip${i === picked.size ? ' active' : ''}" type="button" data-size="${i}" aria-pressed="${i === picked.size}">${esc(s.chip)}</button>`).join('');
-    $('[data-note]', sheet).textContent = !picked ? 'Your numbers are remembered, so the AI uses them next time.'
+    const about = !picked ? 'Your numbers are remembered, so the AI uses them next time.'
       : picked.mine ? 'One of your own foods.'
         : `USDA: ${readable(picked.food.name)}. Saved to your usuals when you log it.`;
+    $('[data-note]', sheet).innerHTML = `${picked ? healthBadge(picked.item.health_score, 0, { name: item.name, note: picked.item.health_note }) : ''}<span>${esc(about)}</span>`;
   }
 
   function showResults(on) {
@@ -95,7 +99,7 @@ export function openManualSheet(ctx) {
   function row(kind, i, name, detail, food) {
     return `
       <button class="food-result" type="button" data-pick="${kind}" data-i="${i}">
-        <span class="food-result-name">${esc(name)}${kind === 'mine' ? ' <span class="food-tag is-usual">yours</span>' : ''}</span>
+        <span class="food-result-name">${healthBadge(food.health_score, 0, { name, note: food.health_note })} ${esc(name)}${kind === 'mine' ? ' <span class="food-tag is-usual">yours</span>' : ''}</span>
         <span class="small muted food-result-meta"><span>${esc(detail)}</span>${macroLine(food)}</span>
       </button>`;
   }
@@ -108,7 +112,7 @@ export function openManualSheet(ctx) {
       ${none ? `<p class="small muted">Nothing found for "${esc(searched)}".</p>` : ''}
       ${partial && !none && !mine.length ? '<p class="small muted">No exact match. Closest foods:</p>' : ''}
       ${mine.map((f, i) => row('mine', i, f.name, `${f.quantity ? `${f.quantity} · ` : ''}${kcal(f.calories)} kcal`, f)).join('')}
-      ${shown.map((f, i) => row('list', i, readable(f.name), `${kcal(f.per100.calories)} kcal per 100 g`, f.per100)).join('')}
+      ${shown.map((f, i) => row('list', i, readable(f.name), `${kcal(f.per100.calories)} kcal per 100 g`, { ...f.per100, health_score: f.health_score, health_note: f.health_note })).join('')}
       ${foods.length > shown.length ? '<button class="btn btn-ghost btn-block" type="button" data-more>Show more</button>' : ''}
       <button class="btn btn-ghost btn-block" type="button" data-estimate>Not here? Estimate it with AI</button>`;
   }

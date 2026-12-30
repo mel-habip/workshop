@@ -91,14 +91,15 @@ export async function attempt(fn) {
 
 /**
  * Open a bottom sheet with the given inner HTML. Returns the .sheet element so the caller can wire
- * up events. Closes on backdrop tap; `onClose` runs however it closes.
+ * up events. Closes on backdrop tap unless `sticky` (for a sheet with work in it that a stray tap must not end);
+ * `onClose` runs however it closes.
  */
-export function openSheet(html, { onClose } = {}) {
+export function openSheet(html, { onClose, sticky = false } = {}) {
   closeSheet();
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
   backdrop.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="sheet-handle"></div>${html}</div>`;
-  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeSheet(); });
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop && !sticky) closeSheet(); });
   backdrop._onClose = onClose;
   $('#sheet-root').append(backdrop);
   return backdrop.firstElementChild;

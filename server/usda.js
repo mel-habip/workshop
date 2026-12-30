@@ -5,10 +5,13 @@
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { parseAmount } from '../public/js/food/amount.js';
+import { scoreFood, healthNote } from '../public/js/food/health.js';
 
 export const DATA_FILE = new URL('./usda-foods.tsv.gz', import.meta.url);
 /** Columns of the data file, after the description. Per 100 g; empty = not measured. */
 export const NUTRIENTS = ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar'];
+/** After those in the file: saturated fat, sodium, the kind of food, the survey flag, the portions. */
+const AT = { satFat: 7, sodium: 8, kind: 9, survey: 10, portions: 11 };
 
 const CANDIDATES = 12;
 // Words that say nothing about which food it is. "raw", "cooked", "fried" and the like do, so they stay.
@@ -66,8 +69,12 @@ export function parseData(tsv) {
     const cells = line.split('\t');
     const food = { name: cells[0] };
     NUTRIENTS.forEach((k, i) => { food[k] = cells[i + 1] === '' || cells[i + 1] === undefined ? null : Number(cells[i + 1]); });
-    food.survey = cells[7] === '1'; // a food as people eat it (FNDDS), not an ingredient
-    food.portions = (cells[8] || '').split('~').filter(Boolean).map((p) => {
+    const number = (i) => (cells[i] === '' || cells[i] === undefined ? null : Number(cells[i]));
+    const health = scoreFood({ name: food.name, kind: cells[AT.kind], per100: food, satFat: number(AT.satFat), sodium: number(AT.sodium) });
+    food.health_score = health.score;
+    food.health_note = healthNote(health);
+    food.survey = cells[AT.survey] === '1'; // a food as people eat it (FNDDS), not an ingredient
+    food.portions = (cells[AT.portions] || '').split('~').filter(Boolean).map((p) => {
       const [label, grams] = p.split('|');
       return { label, grams: Number(grams) };
     });
@@ -109,6 +116,8 @@ export function fromReference(item, food, grams) {
     out[k] = k === 'calories' ? Math.round((food[k] * grams) / 100) : round1((food[k] * grams) / 100);
   }
   if (out.sugar > out.carbs) out.sugar = out.carbs;
+  // A food from the list is scored by the rubric, so the same food always gets the same score.
+  if (food.health_score != null) Object.assign(out, { health_score: food.health_score, health_note: food.health_note });
   return out;
 }
 

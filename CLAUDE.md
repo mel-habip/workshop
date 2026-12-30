@@ -71,6 +71,8 @@ public/js/food.js, gym.js, settings.js   One module per screen group
 public/js/food/amount.js   Reads, scales and compares food amounts (pure functions, imported by the server too)
 public/js/food/check.js    "Do the numbers add up?" warnings (pure function, no AI) for the review sheet and food form
 public/js/food/manual.js   "Add manually": search Mel's foods and the USDA list, pick a portion, or type the numbers
+public/js/food/health.js   The health score rubric (pure, imported by the server too; see "Health score"); health-sheet.js shows it on tap
+public/js/food/pending.js  The estimate waiting to be logged, kept on the phone
 public/js/gym/plates.js    Plate calculator maths in the gym unit (pure functions); plate-sheet.js is its sheet
 public/js/gym/superset.js  Superset grouping, moving and rest rules (pure functions, imported by the server too)
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
@@ -84,7 +86,7 @@ public/js/dictate.js Shared Web Speech dictation helper (wireMic, startDictation
 public/manifest.webmanifest, sw.js, icons/   PWA install support. Logo: "Curls" (Mel's pick, 2026-12-23), source `icons/curls.svg`; the PNGs are
                      browser renders of it (192 and 512 with 22% rounded corners, maskable full-bleed). Chrome only notices a
                      changed icon when its file name changes, so a new logo needs new file names.
-scripts/             Installer helpers, demo data, checks, and build-food-db.mjs (refreshes the USDA list)
+scripts/             Installer helpers, demo data, checks, health-check.mjs (run by the updater) and build-food-db.mjs (refreshes the USDA list)
 install.sh, update.sh   Fedora installer / updater (shared functions in scripts/fedora-common.sh)
 install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 ```
@@ -175,6 +177,10 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-30: v0.9.0. Pip's food logging uses saved numbers and the USDA list; "Add manually" searches both and offers portion sizes.
   Checked with `scripts/test-food-db.mjs` and in headless Chromium at 360 px against a fake model API. **Not tried:** how the real model fills
   Pip's `grams` / `lookup` / `stated`, a real phone.
+- 2026-12-30: v0.10.0. Audit fixes (update check, plateau resets, today's weight carried to later sets, stuck buttons, barcode without
+  energy, unlogged estimates kept) and the health score rubric. Checked with the test scripts, `health-check.mjs` against good and broken
+  copies, and headless Chromium at 360 px against a fake model API. **Not tried:** the check under real systemd, how closely the real model
+  follows the rubric, a real phone. The update to v0.10.0 is still run by the older updater; the new check guards the ones after it.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -251,7 +257,11 @@ shown to Mel as-is in a toast, so write it for a person.
 - The app has no rights over its own code. `POST` only creates the empty file `data/update-request`. The systemd path unit
   `mels-workshop-update.path` (written by `install_updater` in `scripts/fedora-common.sh`, run from `install.sh`) sees it and runs `update.sh` as root, which
   deletes the file unread and reports in `/run/mels-workshop-update/status`. **Never let the app pass anything to it** (a branch, a version, a URL).
-- `update.sh` goes back to the previous commit when the new version does not start or npm fails.
+- `update.sh` goes back to the previous commit when the new version does not start, is not whole, or npm fails. "Whole" is
+  `scripts/health-check.mjs`, run by `restart_app`: every file the page loads answers, the browser modules parse and link (missing files and
+  imports are caught), and the main GET routes answer. Only its exit code 3 fails an update, so a check that cannot run never blocks one.
+  A new screen or GET route the app cannot do without goes into its list. The updater that is running is the one from before the pull, so
+  changes to it take effect from the following update.
 - Because there is no login, `index.js` refuses writes that a browser marks as coming from another website (`Sec-Fetch-Site: cross-site`).
 
 ### Food
@@ -278,7 +288,7 @@ USDA list by search; remembered like an accepted estimate unless sent with `corr
   name, the weight per piece or a nutrient is stored as a corrected memory (`remembered: true`); a bigger or smaller amount is not.
 - `DELETE /api/food/:id` -> `{ ok: true }`
 - `GET /api/food/recent` -> `{ items: [item] }` up to 15 distinct foods (by name+quantity), most recent first
-- `GET /api/food/search?q=` (2+ characters) -> `{ mine: [memory], foods: [{ name, per100, portions: [{ label, grams }] }], partial }`: up to
+- `GET /api/food/search?q=` (2+ characters) -> `{ mine: [memory], foods: [{ name, per100, portions: [{ label, grams }], health_score, health_note }], partial }`: up to
   5 of Mel's saved foods and 25 USDA foods, best first, no AI. `portions[0]` is the suggested one (USDA's typical amount where it has
   one). `partial`: no food had every word. Ranking rules are in `server/food-search.js` (typos, prefixes, `OTHER_NAMES`); it is
   word matching, not meaning, because a semantic search needs a model on each keystroke.
@@ -289,16 +299,27 @@ USDA list by search; remembered like an accepted estimate unless sent with `corr
   simply not logged and must be left out of averages; a fasted day counts as a real 0 kcal day.
 - `GET /api/food/lifetime` -> `{ calories, protein, entries, days, since }` everything ever logged, added up (`since` = first date or null).
 - `GET /api/food/barcode/:code` -> `{ name, brand, serving_g, per100: { calories, protein, carbs, fat, fiber, sugar }, health_score, health_note }`
-  or 404 when Open Food Facts has no such product. `serving_g` may be null.
+  or 404 when Open Food Facts has no such product. `serving_g` may be null. `per100.calories` is null when the product lists no energy
+  (kJ is converted): the app asks Mel for the label's number instead of logging 0.
 
 Food database (`server/usda.js`, `server/usda-foods.tsv.gz`): USDA FoodData Central SR Legacy (2018-04) + FNDDS (2024-10-31), 12,727
 foods per 100 g, public domain, no key and no network. The estimate gives each item search words (`lookup`, empty for branded or restaurant
 food and numbers Mel said himself) and `grams`; the server takes the 12 closest entries by words, a second call picks the same food or none,
 and the server works out the numbers. Skipped for usual foods (Mel's numbers win, including accepted earlier estimates). An entry whose
-calories are over 1.7x off the estimate (and by more than 30 per 100 g) is refused, which catches dry-for-cooked. Health score and note stay
-the AI's. If the second call fails, the estimate stands. Pip's `log_food` goes through the same steps (`groundEstimates` in
+calories are over 1.7x off the estimate (and by more than 30 per 100 g) is refused, which catches dry-for-cooked. A picked food brings the
+rubric's health score and note. If the second call fails, the estimate stands. Pip's `log_food` goes through the same steps (`groundEstimates` in
 `server/food.js`: saved foods by name, then the database), except items flagged `stated` (Mel gave the numbers). Each analysis or Pip meal can
 record two `ai_usage` rows. The data file also holds up to 6 portions per food (27,888 in all).
+
+Health score (Mel, 2026-12-30): one rubric, `public/js/food/health.js`. Per 100 g, start at 6, points for the kind of food, protein and
+fibre, points off for saturated fat, sugar, sodium, energy density and processing; drinks have their own short scale. It scores every USDA
+food on load from the data file's `kind`, saturated fat and sodium (`kind` comes from USDA's categories in `build-food-db.mjs`). The AI is
+told the same rules (`AI_RUBRIC`) for foods not on the list; barcodes keep Nutri-Score; typed foods have none. The score's reasons are
+stored as `health_note`. Tapping any score chip (`healthBadge`) opens the explanation. Change the numbers, `RULES` and `AI_RUBRIC` together.
+Saved entries and usuals keep the score they were saved with.
+
+An estimate not yet logged is kept in `localStorage['food.pending']` (3 days): the review sheet ignores taps outside it, and after Back, a
+tab switch or a late answer the Food screen shows a "Not logged yet" card.
 
 Food amounts (`public/js/food/amount.js`): `quantity` stays one text field, read as a count plus a total weight, e.g. `1 block (500 g)`,
 `2 large (100 g)`, `200 g`; the AI is told to always include the weight. Changing the count or the weight scales every nutrient.

@@ -221,9 +221,10 @@ function askNew(sheet, name, back, choose) {
   }
   $('[data-cancel]', sheet).onclick = back;
   $('[data-save]', sheet).onclick = async (e) => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget; // gone from the event once we wait
+    btn.disabled = true;
     const ex = await attempt(() => api('POST', '/api/exercises', { name, kind, muscle }));
-    if (!ex) { e.currentTarget.disabled = false; return; }
+    if (!ex) { btn.disabled = false; return; }
     invalidateExercises();
     choose(ex);
   };

@@ -16,6 +16,7 @@ import {
 } from './food/common.js';
 import { openReviewSheet } from './food/review.js';
 import { openManualSheet } from './food/manual.js';
+import { getPending, setPending } from './food/pending.js';
 import { favChipsHtml, openSaveFavoriteSheet, openManageSheet } from './food/favorites.js';
 import { mountFastCard } from './food/fasting.js';
 
@@ -104,6 +105,7 @@ export async function render(view) {
   $('[data-mic]', root).addEventListener('mousedown', (e) => e.preventDefault());
 
   syncQuick();
+  paintPending();
   renderHeader();
   renderSummary();
   fun('foodScreen', root);
@@ -150,6 +152,7 @@ function shellHtml() {
         <div class="chips food-chips" data-recent></div>
       </div>
     </section>
+    <section class="card food-pending" data-pending hidden></section>
     <div class="food-entries" data-entries></div>
     <section class="card food-week" data-week hidden></section>`;
 }
@@ -168,6 +171,8 @@ function onClick(e) {
     case 'photo-remove': state.draftImage = null; syncQuick(); break;
     case 'barcode': openBarcodeSheet(); break;
     case 'manual': addManually(); break;
+    case 'pending-open': reviewEstimate(getPending()); break;
+    case 'pending-drop': keepEstimate(null); break;
     case 'relog': relog(Number(el.dataset.idx), el); break;
     case 'fav-log': logFavorite(Number(el.dataset.id), el); break;
     case 'fav-meal': starMeal(el.dataset.meal); break;
@@ -318,7 +323,7 @@ function renderSummary() {
     ${hasHealth || extras.length ? `
       <div class="food-sum-foot">
         <span class="small muted">${esc(extras.join(' · '))}</span>
-        ${hasHealth ? `<span class="food-sum-health small muted">Healthiness ${healthBadge(t.health_score, 1)}</span>` : ''}
+        ${hasHealth ? `<span class="food-sum-health small muted">Healthiness ${healthBadge(t.health_score, 1, { name: 'This day', note: 'The average of the foods that have a score, weighted by calories.' })}</span>` : ''}
       </div>` : ''}`;
 }
 
@@ -419,7 +424,7 @@ function entryRow(x, showThumb = false) {
         </div>
       </div>
       <div class="food-entry-side">
-        ${healthBadge(x.health_score)}
+        ${healthBadge(x.health_score, 0, { name: x.name, note: x.health_note })}
         <div class="food-entry-kcal num"><strong>${kcal(x.calories)}</strong><span class="small muted">kcal</span></div>
       </div>
     </button>`;
@@ -933,6 +938,7 @@ async function analyse() {
   }
   state.analysing = true;
   syncQuick();
+  const date = state.date; // the day it was asked for, whatever is on screen when the answer comes
   let res;
   try {
     const body = {};
@@ -943,16 +949,56 @@ async function analyse() {
     state.analysing = false;
     syncQuick();
   }
-  if (!res || !alive()) return;
+  if (!res) return;
   const items = Array.isArray(res.items) ? res.items : [];
   if (!items.length) {
     toast(image ? 'No food found in that photo. Try a closer shot or describe it.' : 'No food found in that. Try describing what you ate.', { error: true });
     return;
   }
-  openReviewSheet(res, { text, image }, {
+  keepEstimate({ res, draft: { text, image }, date, at: Date.now() });
+  // Mel is looking at something else: keep it for the Food screen instead of popping up over that.
+  if (!alive() || $('#sheet-root .sheet-backdrop')) {
+    toast('Your estimate is ready on the Food tab.');
+    return;
+  }
+  reviewEstimate(getPending());
+}
+
+/** Keep (or with null, drop) the estimate that is waiting to be logged, and show or hide its card. */
+function keepEstimate(estimate) {
+  setPending(estimate);
+  paintPending();
+}
+
+function paintPending() {
+  if (!alive()) return;
+  const el = $('[data-pending]', ui.root);
+  const p = getPending();
+  el.hidden = !p;
+  if (!p) return;
+  const total = p.res.items.reduce((s, it) => s + (Number(it.calories) || 0), 0);
+  const day = p.date === todayStr() ? '' : ` · for ${fmtDate(p.date)}`;
+  el.innerHTML = `
+    <div class="grow">
+      <strong>Not logged yet</strong>
+      <div class="small muted food-pending-what">${esc(p.draft.text || p.res.items.map((it) => it.name).join(', '))}</div>
+      <div class="small muted">${kcal(total)} kcal${esc(day)}</div>
+    </div>
+    <button class="btn btn-ghost" type="button" data-act="pending-drop">Discard</button>
+    <button class="btn btn-primary" type="button" data-act="pending-open">Review</button>`;
+}
+
+function reviewEstimate(p) {
+  if (!p) return;
+  openReviewSheet(p.res, p.draft, {
     // One more analysis: a tapped answer to a clarifying question, or a food the first one missed.
     analyse: (body) => attempt(() => api('POST', '/api/food/analyze', body)),
-    save: (list, meal, img) => saveItems(list, meal, 'ai', img),
+    save: (list, meal, img) => saveItems(list, meal, 'ai', img, p.date),
+    keep: (res) => {
+      // A newer estimate may be waiting by now: this older sheet must not replace or drop it.
+      if (getPending() && getPending().at !== p.at) return;
+      keepEstimate(res ? { ...p, res } : null);
+    },
     saved: (sheet, draft, saved) => {
       // Clear the quick-add draft only if Mel hasn't started typing something new meanwhile.
       if (state.draftText.trim() === draft.text) {
@@ -962,7 +1008,8 @@ async function analyse() {
       if (state.draftImage === draft.image) state.draftImage = null;
       syncQuick();
       const total = saved.reduce((s, it) => s + (Number(it.calories) || 0), 0);
-      afterSave(sheet, `Logged ${kcal(total)} kcal${saved.some((it) => it.corrected) ? ' · fixes remembered' : ''}`);
+      const day = p.date === state.date ? '' : ` for ${fmtDate(p.date)}`;
+      afterSave(sheet, `Logged ${kcal(total)} kcal${day}${saved.some((it) => it.corrected) ? ' · fixes remembered' : ''}`);
     },
   });
 }
@@ -972,8 +1019,8 @@ async function analyse() {
  * by the server and linked to every entry from this call. Returns the response or undefined (error
  * already toasted).
  */
-function saveItems(items, meal, source, image) {
-  const body = { date: state.date, meal, source, items };
+function saveItems(items, meal, source, image, date = state.date) {
+  const body = { date, meal, source, items };
   if (image) body.image = image;
   return attempt(() => api('POST', '/api/food', body));
 }
@@ -1226,11 +1273,15 @@ function openProductSheet(p) {
   const startGrams = serving || 100;
   const name = productName(p);
   let saving = false;
+  // No energy on record: Mel reads it off the label. The macros give a figure to start from, when there are any.
+  const noEnergy = per.calories === null || per.calories === undefined;
+  const fromMacros = Math.round(4 * (Number(per.protein) || 0) + 4 * (Number(per.carbs) || 0) + 9 * (Number(per.fat) || 0));
+  let per100Kcal = noEnergy ? fromMacros || null : Number(per.calories) || 0;
 
   const scaled = (g) => toItem({
     name,
     quantity: `${fmtNum(g)} g`,
-    calories: ((Number(per.calories) || 0) * g) / 100,
+    calories: ((per100Kcal || 0) * g) / 100,
     protein: ((Number(per.protein) || 0) * g) / 100,
     carbs: ((Number(per.carbs) || 0) * g) / 100,
     fat: ((Number(per.fat) || 0) * g) / 100,
@@ -1251,9 +1302,15 @@ function openProductSheet(p) {
         <h2 class="food-sheet-title">${esc(p.name || 'Unnamed product')}</h2>
         ${p.brand ? `<p class="small muted">${esc(p.brand)}</p>` : ''}
       </div>
-      ${healthBadge(p.health_score)}
+      ${healthBadge(p.health_score, 0, { name: p.name, note: p.health_note })}
     </div>
     ${p.health_note ? `<p class="small muted">${esc(p.health_note)}</p>` : ''}
+    ${noEnergy ? `
+      <p class="food-check">This product has no calories on record. ${fromMacros ? 'The number below is worked out from its protein, carbs and fat: check it against the label.' : 'Type them in from the label.'}</p>
+      <label class="field">
+        <span>Calories per 100 g</span>
+        <input class="input num" data-kcal100 type="text" inputmode="decimal" value="${fromMacros || ''}">
+      </label>` : ''}
     <label class="field">
       <span>Amount eaten</span>
       <span class="food-unit">
@@ -1265,7 +1322,7 @@ function openProductSheet(p) {
       ${amountChips.map(([g, label]) => `<button class="chip food-amount-chip" type="button" data-g="${esc(fmtNum(g))}">${esc(label)}</button>`).join('')}
     </div>
     <div class="food-nutri" data-nutri></div>
-    <p class="small muted">Per 100 g: ${kcal(per.calories)} kcal ${macroLine(per)}</p>
+    <p class="small muted">Per 100 g: ${noEnergy ? '' : `${kcal(per.calories)} kcal `}${macroLine(per)}</p>
     <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(defaultMeal())}</div>
     <button class="btn btn-primary btn-block" type="button" data-save>Log</button>`);
   wireMealChips(sheet);
@@ -1285,12 +1342,18 @@ function openProductSheet(p) {
       <div class="food-nutri-cell"><strong class="num">${grams(it.carbs)}</strong><span>${macroIcon('carbs')}Carbs</span></div>
       <div class="food-nutri-cell"><strong class="num">${grams(it.fat)}</strong><span>${macroIcon('fat')}Fat</span></div>`;
     if (!saving) {
-      saveBtn.disabled = !g;
-      saveBtn.textContent = g ? `Log ${kcal(it.calories)} kcal` : 'Enter an amount';
+      saveBtn.disabled = !g || per100Kcal === null;
+      saveBtn.textContent = per100Kcal === null ? 'Enter the calories' : g ? `Log ${kcal(it.calories)} kcal` : 'Enter an amount';
     }
   };
   draw();
   gramsInput.addEventListener('input', draw);
+  $('[data-kcal100]', sheet)?.addEventListener('input', (e) => {
+    const typed = e.target.value.trim().replace(',', '.');
+    const v = Number(typed);
+    per100Kcal = typed && Number.isFinite(v) && v >= 0 && v <= 900 ? v : null; // nothing edible is over 900 per 100 g
+    draw();
+  });
   sheet.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-g]');
     if (!chip) return;
@@ -1299,7 +1362,7 @@ function openProductSheet(p) {
   });
   saveBtn.onclick = async () => {
     const g = readGrams();
-    if (saving || !g) return;
+    if (saving || !g || per100Kcal === null) return;
     saving = true;
     const item = scaled(g);
     busyButton(saveBtn, 'Saving...');
@@ -1325,7 +1388,7 @@ function openEditSheet(entry) {
   const sheet = openSheet(`
     <div class="food-sheet-head">
       <h2 class="food-sheet-title grow">Edit entry</h2>
-      ${healthBadge(entry.health_score)}
+      ${healthBadge(entry.health_score, 0, { name: entry.name, note: entry.health_note })}
       <button class="btn btn-ghost btn-icon food-edit-star" type="button" data-star aria-label="Save as a favourite">${ICON.star}</button>
     </div>
     ${entry.photo ? `
