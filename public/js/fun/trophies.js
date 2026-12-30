@@ -46,6 +46,7 @@ export async function render(view) {
   $('[data-facts]', view).onclick = (e) => { showFact(); wiggle(e.currentTarget, 'nudge'); };
 
   wireOrb($('[data-orb]', view), data);
+  $('[data-xp]', view).onclick = () => navigate('#xp');
 
   const paintCats = () => {
     $('[data-cats]', view).innerHTML = CATS.map(([k, label]) => {
@@ -118,6 +119,7 @@ function levelCard(level, data) {
       <div class="bar fun-xp"><i style="--pct:${pct.toFixed(1)}"></i></div>
       <div class="muted small num">${esc(level.into.toLocaleString())} / ${esc(level.step.toLocaleString())} XP to level ${esc(level.level + 1)}</div>
       ${level.next_rank ? `<div class="muted small">Next title: <b>${esc(level.next_rank.title)}</b> at level ${esc(level.next_rank.level)}</div>` : ''}
+      <button class="fun-xp-link" data-xp>XP history ›</button>
     </div>
   </section>`;
 }
@@ -236,10 +238,14 @@ function unitText(p) {
   return v;
 }
 
+const shortDate = (d) => parseDate(d).toLocaleDateString(undefined, {
+  day: 'numeric', month: 'short', ...(d.slice(0, 4) === todayStr().slice(0, 4) ? {} : { year: '2-digit' }),
+});
+
 function openBadge(b, data) {
   const locked = !b.tier;
   const color = b.tier ? (b.tiers > 1 ? TIER_COLORS[b.tier - 1] : 'var(--accent)') : 'var(--border)';
-  const earned = b.earned_at ? (b.quiet ? 'Found in your history' : `Earned ${fmtDate(b.earned_at.slice(0, 10))}`) : '';
+  const earned = b.how ? `Earned ${fmtDate(b.how.date)}` : '';
   const p = b.progress;
   const sheet = openSheet(`
     <div class="fun-badge-head">
@@ -252,8 +258,13 @@ function openBadge(b, data) {
         ${earned ? `<div class="muted small">${esc(earned)}</div>` : ''}
       </div>
     </div>
+    ${b.how ? `<div class="fun-how">
+        <div class="subtitle">How you got it</div>
+        <div><b>${esc(b.how.need)}</b></div>
+        <div class="small">${b.how.note ? `${esc(fmtDate(b.how.date))}: ${esc(b.how.note)}` : 'What earned this has since been edited or removed, or a goal has changed. The badge stays yours.'}</div>
+      </div>` : ''}
     ${b.flavour ? `<p class="fun-flavour">${esc(b.flavour)}</p>` : ''}
-    ${b.ladder ? `<div class="fun-tiers${b.ladder.length > 5 ? ' many' : ''}">${b.ladder.map((t, i) => `<span class="fun-tier${i < b.tier ? ' on' : ''}" style="--c:${TIER_COLORS[i]}"><b>${esc(t.name)}</b><small>${esc(t.at)}</small></span>`).join('')}</div>` : ''}
+    ${b.ladder ? `<div class="fun-tiers${b.ladder.length > 5 ? ' many' : ''}">${b.ladder.map((t, i) => `<span class="fun-tier${i < b.tier ? ' on' : ''}" style="--c:${TIER_COLORS[i]}"><b>${esc(t.name)}</b><small>${esc(t.at)}</small>${t.date ? `<small class="fun-tier-date">${esc(shortDate(t.date))}</small>` : ''}</span>`).join('')}</div>` : ''}
     ${p?.next ? `<div class="fun-next">
         <div class="row between small"><span>${esc(b.hint || '')}</span></div>
         <div class="bar"><i style="--pct:${Math.min(100, (p.value / p.next) * 100).toFixed(1)};--bar-color:${b.tier ? color : 'var(--accent)'}"></i></div>

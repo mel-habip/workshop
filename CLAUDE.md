@@ -160,6 +160,9 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   does not want to know. Never describe them in these notes, a pull request, a release summary or chat. Checked in headless Chromium at 360 px with a stand-in for the AI.
 - 2026-12-25: v0.6.1 is on the real laptop: "Update now" installed its first new version. v0.6.2 adds two more surprises (same rule: not described here).
   Checked in headless Chromium at 360 px. **Not tried:** a real phone.
+- 2026-12-30: v0.7.0. Badge sheets say "How you got it" (what it asked, the day, what did it), and an XP history screen (`#xp`, from the
+  level card on Trophies). Every badge value and the XP total were unchanged on demo data. Checked with `scripts/test-fun.mjs` and in
+  headless Chromium at 360 px. **Not tried:** a real phone.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -440,7 +443,7 @@ How it works:
 
 - Screens are ES modules exporting `render(view, params)`; `view` is the `#view` element, already
   emptied. `main.js` maps hashes: `#food`, `#gym`, `#workout/ID`, `#exercises`, `#exercise/ID`, `#routines`, `#chat` (Pip),
-  `#settings`, `#trophies` (no tab of its own).
+  `#settings`, `#trophies` and `#xp` (no tab of their own).
 - UI that must outlive a screen change (the gym rest timer bar) is appended to `<body>`, not `#view`, and keeps its state in
   `localStorage` as absolute timestamps; `main.js` re-imports `gym/rest.js` at startup when a timer is stored.
 - Import helpers from `./core.js`; do not re-implement fetch, escaping, toasts or sheets.
@@ -471,16 +474,22 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
   weekly goal), food (5+ days logged or fasted) and fasting (a fasted day or a timed fast of 16+ h); runs only count weeks.
 - **Changing ladders.** Earned tiers are stored by position: only add tiers at the end of a ladder, never insert, remove or change earlier ones, and give
   `lb` ladders the same length. "The Long Quiet" (longest fast) stops at 72 hours on purpose: do not reward longer fasts.
+- **How badges count.** A badge has `points(ctx)`, not a number: the dated steps `{ date, v, note }` behind it. Its value is the highest `v`,
+  and the first step reaching a tier's threshold is that tier's date and "How you got it" note. Secret badges also need `how` (shown once earned).
+  XP is `xpEvents(ctx)` (dated events); the level is their sum, so the history screen always matches it. A new XP source goes there.
+  Both are recalculated, so after edits or goal changes a badge can have no proof left (`how.note` null; the badge stays).
 - **API.** `POST /api/fun/check` body `{ today, tz, after: open|food|fast|pr|finish|weight, date?, workout_id?, fast_id? }` ->
   `{ retro, badges, moments, level, quick, marks, counts, since }` (awards new badges; `moments` are one-off celebrations
   such as protein goal hit, weekly goal hit, workout finished, recap of yesterday/last week, level-up; each fires once).
-  `GET /api/fun/trophies?today=` -> everything the trophy screen shows. `GET /api/fun/state?today=` -> small summary
+  `GET /api/fun/trophies?today=` -> everything the trophy screen shows (earned badges carry
+  `how: { need, date, note }`, and earned ladder steps a `date`). `GET /api/fun/xp?today=` -> `{ level, sources: [{ label, xp }], days: [{ date,
+  xp, total, level, level_ups, items: [{ art, label, detail, xp }] }] }` newest first. `GET /api/fun/state?today=` -> small summary
   (level, unseen count, quick stats). `POST /api/fun/seen` clears NEW tags. `POST /api/fun/mark` body `{ key, today, n? }`
   records a toy event (`key` matches `^[a-z][a-z0-9_]{0,23}$`, max 60 keys, last 100 dates each).
 - **Client, `public/js/fun/`.** `index.js` (event entry: `on(event, ...)`, presents check results), `celebrate.js`
   (canvas confetti scaled 1-3, cheer-card queue in `#fun-root`, calm mode), `lines.js` (all copy pools, no-repeat picker,
   date/season taglines, "useless but true" stats), `whimsy.js` (rare random events, seasonal touches, small toys),
-  `trophies.js` (the `#trophies` screen: level orb, rhythm, stats, badge grid, badge sheet), `extras.js` (misc. extras).
+  `trophies.js` (the `#trophies` screen: level orb, rhythm, stats, badge grid, badge sheet), `xp.js` (the `#xp` screen), `extras.js` (misc. extras).
 - **Hooks in other screens** are one line each via `fun(event, ...)` exported from `core.js` (lazy-imports the module,
   never throws): `food.js` (`foodScreen`, `food` after save / log again, `fast`), `food/fasting.js` (`fastEnd`), `gym/workout.js` (`pr` replaces the old
   PR toast, `finish` after the summary opens), `gym/home.js` (`gymScreen` adds the level chip, `weight`), `main.js` (`boot`).
