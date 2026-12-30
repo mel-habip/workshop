@@ -365,19 +365,32 @@ function setWarm(card, on) {
 }
 
 /** Planned sets not yet logged: the workout's plan (from a routine or repeat), else last time's sets.
-    Values come from last time's set at the same position when there is one, else from the plan. */
+    Values come from last time's set at the same position when there is one, else from the plan. If Mel's latest
+    working set today was heavier or lighter than that position called for, the sets still to do follow it. */
 function ghostsFor(st, we) {
-  const logged = setsOf(st, we.exercise_id).length;
+  const mine = setsOf(st, we.exercise_id);
   const last = st.last.get(we.exercise_id)?.sets || [];
   const plan = we.plan?.length ? we.plan : last.map(planShape);
   const over = st.override.get(we.exercise_id); // a tapped progression hint wins for working sets
-  return plan.slice(logged).map((p, k) => {
+  const suggested = (i) => {
+    const p = plan[i];
+    if (!p) return null;
     if (over && !p.warmup) return { weight: null, reps: null, minutes: null, distance: null, ...over, warmup: false };
-    const l = last[logged + k];
+    const l = last[i];
     const src = l && Boolean(l.warmup) === Boolean(p.warmup) ? l : p;
     const pickV = (key) => src[key] ?? p[key] ?? null;
     return { weight: pickV('weight'), reps: pickV('reps'), minutes: pickV('minutes'), distance: pickV('distance'), warmup: Boolean(p.warmup) };
-  });
+  };
+  const done = mine.findLastIndex((s) => !s.warmup);
+  const did = done >= 0 ? mine[done].weight : null;
+  const expected = done >= 0 ? (suggested(done) || suggested(plan.length - 1))?.weight : null;
+  const follow = (g) => {
+    if (g.warmup || g.weight == null || did == null || expected == null) return g;
+    if (did > expected) return { ...g, weight: Math.max(g.weight, did) };
+    if (did < expected) return { ...g, weight: Math.min(g.weight, did) };
+    return g;
+  };
+  return plan.slice(mine.length).map((p, k) => follow(suggested(mine.length + k)));
 }
 
 const blankPlan = (g, kind) => (kind === 'cardio' ? g.minutes == null && g.distance == null : g.reps == null);
@@ -581,17 +594,19 @@ function openSetSheet(st, setId) {
       if (el.dataset.e === 'weight') body.weight = el.value === shown('weight', 2) ? s.weight : gymKg(v);
     }
     if (cardio ? !body.minutes : !body.reps) return toast(cardio ? 'Minutes are required.' : 'Reps are required.', { error: true });
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget; // gone from the event once we wait
+    btn.disabled = true;
     const res = await attempt(() => api('PATCH', `/api/sets/${setId}`, body));
-    if (!res) { e.currentTarget.disabled = false; return; }
+    if (!res) { btn.disabled = false; return; }
     const { workout_prs: prs, ...updated } = res;
     Object.assign(s, updated);
     after(prs);
   };
   $('[data-del]', sheet).onclick = async (e) => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.disabled = true;
     const res = await attempt(() => api('DELETE', `/api/sets/${setId}`));
-    if (!res) { e.currentTarget.disabled = false; return; }
+    if (!res) { btn.disabled = false; return; }
     st.sets = st.sets.filter((x) => x.id !== setId);
     after(res.workout_prs);
     prefill(st, s.exercise_id, false);
@@ -766,9 +781,10 @@ function openTimeSheet(st) {
       if (mins == null || Number.isNaN(mins) || mins < 0 || mins > 24 * 60) return toast('Enter the duration in minutes.', { error: true });
       body.finished_at = new Date(d.getTime() + mins * 60000).toISOString();
     }
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.disabled = true;
     const updated = await attempt(() => api('PATCH', `/api/workouts/${st.id}`, body));
-    if (!updated) { e.currentTarget.disabled = false; return; }
+    if (!updated) { btn.disabled = false; return; }
     st.workout = updated;
     closeSheet();
     rebuild(st);
@@ -844,9 +860,10 @@ function saveAsRoutine(st) {
   input.select();
   $('[data-cancel]', sheet).onclick = closeSheet;
   $('[data-save]', sheet).onclick = async (e) => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;
+    btn.disabled = true;
     const r = await attempt(() => api('POST', '/api/routines', { name: input.value, workout_id: st.id }));
-    if (!r) { e.currentTarget.disabled = false; return; }
+    if (!r) { btn.disabled = false; return; }
     if (st.workout.routine_id == null) st.workout.routine_id = r.id;
     closeSheet();
     toast(`Saved routine "${r.name}"`);

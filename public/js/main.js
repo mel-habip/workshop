@@ -11,6 +11,7 @@ const routes = {
   chat: { tab: 'chat', load: () => import('./assistant.js').then((m) => m.render) },
   settings: { tab: 'settings', load: () => import('./settings.js').then((m) => m.render) },
   trophies: { tab: null, load: () => import('./fun/trophies.js').then((m) => m.render) },
+  xp: { tab: null, load: () => import('./fun/xp.js').then((m) => m.render) },
 };
 
 let renderToken = 0;

@@ -274,9 +274,10 @@ function openBodyWeightSheet(initial, onChanged, alreadyChanged = false) {
     $('[data-save]', sheet).onclick = async (e) => {
       const v = Number(kgEl.value.replace(',', '.'));
       if (!kgEl.value.trim() || !Number.isFinite(v)) { toast(`Enter your weight in ${unit}.`, { error: true }); return; }
-      e.currentTarget.disabled = true;
+      const btn = e.currentTarget; // gone from the event once we wait
+      btn.disabled = true;
       const saved = await attempt(() => api('PUT', `/api/bodyweight/${dateEl.value}`, { kg: bodyKg(v) }));
-      if (!saved) { e.currentTarget.disabled = false; return; }
+      if (!saved) { btn.disabled = false; return; }
       changed = true;
       fun('weight');
       entries = [saved, ...entries.filter((x) => x.date !== saved.date)].sort((a, b) => b.date.localeCompare(a.date));

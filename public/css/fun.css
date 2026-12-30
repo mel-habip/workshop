@@ -222,3 +222,15 @@
 .fun-calm .fun-orb, .fun-calm .fun-orb.is-charged { transition: none; animation: none; transform: none; }
 .fun-calm .fun-star { animation-duration: 6s; }
 @keyframes fun-fadeout { to { opacity: 0; } }
+
+/* ---------- "How you got it" and the XP history screen ---------- */
+.fun-how { display: flex; flex-direction: column; gap: 2px; padding: var(--s2) var(--s3); margin: var(--s2) 0; border: 1px solid var(--border); border-radius: 12px; }
+.fun-tier-date { opacity: 0.75; }
+.fun-xp-link { align-self: flex-start; min-height: 44px; margin: -6px 0 -10px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.fun-xp-sources { display: flex; flex-direction: column; gap: 2px; margin: var(--s1) 0; font-size: 14px; }
+.fun-xp-days { display: flex; flex-direction: column; gap: var(--s2); }
+.fun-xp-day { display: flex; flex-direction: column; gap: var(--s1); }
+.fun-xp-item { display: flex; align-items: center; gap: var(--s2); font-size: 14px; }
+.fun-xp-item .grow { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.fun-xp-item small { font-size: 12px; color: var(--muted); }
+.fun-xp-up { text-align: center; font-size: 13px; font-weight: 800; color: var(--warn); }

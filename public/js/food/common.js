@@ -1,7 +1,9 @@
 // Shared bits of the food screens: constants, icons, formatters, item normalising and the food fields form.
 // Everything from the user, the AI or Open Food Facts goes through esc() before it reaches innerHTML.
 import { esc, $, $$, toast, fmtNum, healthClass } from '../core.js';
+import './health-sheet.js';
 import { parseAmount, formatAmount, fmtGrams, withGrams, stepAmount, compareAmounts, tidyAmount, scaleNutrients } from './amount.js';
+import { checkNumbers } from './check.js';
 
 export const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
 export const MEAL_LABEL = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner', snack: 'Snack' };
@@ -29,10 +31,12 @@ export const kcal = (n) => Math.round(Number(n) || 0).toLocaleString();
 /** Macro grams: at most one decimal. */
 export const grams = (n) => fmtNum(Number(n) || 0);
 
-export function healthBadge(score, digits = 0) {
+/** The score chip; tapping it explains the score (health-sheet.js). about: { name, note } of what was scored. */
+export function healthBadge(score, digits = 0, about = {}) {
   if (score === null || score === undefined || score === '' || !Number.isFinite(Number(score))) return '';
   const s = Number(score);
-  return `<span class="badge ${healthClass(s)}" title="Healthiness ${esc(fmtNum(s, digits))} out of 10">${esc(fmtNum(s, digits))}</span>`;
+  return `<span class="badge health-tap ${healthClass(s)}" role="button" tabindex="0" data-health="${esc(s)}" data-health-name="${esc(about.name || '')}"
+    data-health-note="${esc(about.note || '')}" aria-label="Health score ${esc(fmtNum(s, digits))} out of 10. Why?">${esc(fmtNum(s, digits))}</span>`;
 }
 
 // Protein = drumstick, carbs = slice of bread, fat = avocado. Filled in the colour of the matching bar.
@@ -131,7 +135,7 @@ export function foodFieldsHtml(v = {}) {
       <div class="field grow"><span>Amount</span>
         <div class="food-amount-in">
           <button class="btn btn-icon" type="button" data-amt="-1" aria-label="Less">${ICON.minus}</button>
-          <input class="input" data-f="quantity" type="text" maxlength="60" placeholder="e.g. 1 wrap, 200 g" aria-label="Amount" value="${esc(v.quantity ?? '')}">
+          <input class="input" data-f="quantity" type="text" maxlength="100" placeholder="e.g. 1 wrap, 200 g" aria-label="Amount" value="${esc(v.quantity ?? '')}">
           <button class="btn btn-icon" type="button" data-amt="1" aria-label="More">${ICON.plus}</button>
         </div>
       </div>
@@ -140,6 +144,7 @@ export function foodFieldsHtml(v = {}) {
       </label>
     </div>
     <p class="small muted" data-amount-hint hidden></p>
+    <p class="food-check small" data-check hidden></p>
     <div class="food-fields-grid">
       ${NUM_FIELDS.map(([k, label, mode, dot]) => `
         <label class="field"><span>${dot ? macroIcon(dot) : ''}${label}</span>
@@ -184,6 +189,18 @@ export function wireFoodForm(root, v = {}, { onScale } = {}) {
     onScale?.(now);
   }
   function say(text) { hint.textContent = text; hint.hidden = !text; }
+  /** Point out numbers that do not add up, as they are typed. */
+  function check() {
+    const typed = (key) => typedNumber(field(key).value) ?? 0;
+    const now = scaleNutrients(base, k);
+    const warning = checkNumbers({
+      name: field('name').value, quantity: qty.value, fiber: now.fiber, sugar: now.sugar,
+      calories: typed('calories'), protein: typed('protein'), carbs: typed('carbs'), fat: typed('fat'),
+    });
+    const el = $('[data-check]', root);
+    el.textContent = warning ? `Check this: ${warning}` : '';
+    el.hidden = !warning || !typed('calories'); // nothing to judge while the form is still being filled in
+  }
   /** The amount was changed with a button or the weight field. */
   function settle(next, factor) {
     amt = next;
@@ -238,6 +255,9 @@ export function wireFoodForm(root, v = {}, { onScale } = {}) {
     };
   }
   showWeight();
+  check();
+  root.addEventListener('input', check);
+  root.addEventListener('click', check);
 
   return {
     read() {

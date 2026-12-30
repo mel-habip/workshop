@@ -12,6 +12,7 @@ import { wireMic, abortDictation } from '../dictate.js';
 import {
   parseAmount, formatAmount, fmtGrams, stepAmount, withGrams, scaleNutrients, isCorrection,
 } from './amount.js';
+import { checkNumbers } from './check.js';
 
 /**
  * A food in the sheet. orig: as estimated, to tell a fix from a bigger or smaller helping. amt: the amount, read.
@@ -23,12 +24,14 @@ function reviewItem(it, orig = null, origUsual = false) {
   item.base = { ...item };
   item.k = 1;
   item.orig = orig || { ...toItem(it) };
+  item.reference = it.reference || null; // the USDA food its numbers come from
   item.origUsual = orig ? origUsual : it.usual === true;
   return mark(item);
 }
 function mark(item) {
   item.corrected = isCorrection(item.orig, item);
   item.usual = item.origUsual && !item.corrected;
+  item.warning = checkNumbers(item);
   return item;
 }
 function setAmount(item, amt, factor) {
@@ -41,14 +44,17 @@ function setAmount(item, amt, factor) {
 const fromAi = (it) => reviewItem(it);
 
 /**
- * res: { items, questions } from POST /api/food/analyze. draft: { text, image } that was analysed.
- * ctx: { analyse(body) -> res | undefined, save(items, meal, image) -> res | undefined, saved(sheet, draft, items) }
+ * res: { items, questions } from POST /api/food/analyze, or what keep() was given earlier. draft: { text, image }.
+ * ctx: { analyse(body) -> res | undefined, save(items, meal, image) -> res | undefined, saved(sheet, draft, items),
+ *        keep(res | null): the sheet's contents so far, so closing it loses nothing; null = logged or cancelled }
  */
 export function openReviewSheet(res, draft, ctx) {
-  let items = (res.items || []).map(fromAi);
+  // A kept sheet brings each food back with its first estimate, so fixes still count as fixes.
+  let items = (res.items || []).map((it) => (it.orig ? Object.assign(reviewItem(it, it.orig, it.origUsual), { added: it.added }) : fromAi(it)));
+  let done = false; // logged or cancelled
   let questions = Array.isArray(res.questions) ? res.questions : [];
   const answers = new Map(); // question index -> chosen option
-  let answered = []; // [{ question, answer }] already applied
+  let answered = res.answered || []; // [{ question, answer }] already applied
   let saving = false;
   let rerunning = false;
   let adding = false; // a food typed under "Add a food" is being estimated
@@ -72,12 +78,21 @@ export function openReviewSheet(res, draft, ctx) {
     <div class="row">
       <button class="btn btn-ghost" type="button" data-cancel>Cancel</button>
       <button class="btn btn-primary grow" type="button" data-save>Log</button>
-    </div>`, { onClose: abortDictation });
+    </div>`, { onClose: () => { abortDictation(); keep(); }, sticky: true });
   wireMealChips(sheet);
   const saveBtn = $('[data-save]', sheet);
   const qsEl = $('[data-qs]', sheet);
   const listEl = $('[data-list]', sheet);
   const addEl = $('[data-add]', sheet);
+
+  /** Hand what the sheet holds to the caller, fixes and all. */
+  function keep() {
+    if (done) return;
+    ctx.keep(items.length ? {
+      items: items.map((it) => ({ ...toItem(it), reference: it.reference, orig: it.orig, origUsual: it.origUsual, added: it.added })),
+      questions, answered,
+    } : null);
+  }
 
   /* ----- questions ----- */
   function drawQs() {
@@ -218,8 +233,10 @@ export function openReviewSheet(res, draft, ctx) {
             <span class="num food-review-kcal"><strong data-kcal></strong> <span class="small muted">kcal</span></span>
           </span>
           <span class="food-entry-meta small" data-macros></span>
+          <span class="food-check small" data-check hidden></span>
+          <span class="food-ref small muted" data-ref hidden></span>
           ${it.health_score !== null || it.health_note ? `
-            <span class="food-review-note small">${healthBadge(it.health_score)}<span class="muted">${esc(it.health_note || '')}</span></span>` : ''}
+            <span class="food-review-note small">${healthBadge(it.health_score, 0, { name: it.name, note: it.health_note })}<span class="muted">${esc(it.health_note || '')}</span></span>` : ''}
         </button>
         <button class="btn btn-ghost btn-icon food-review-rm" type="button" data-remove="${i}" aria-label="Remove ${esc(it.name)}">${ICON.close}</button>
         <div class="food-amt" role="group" aria-label="${esc(`Amount of ${it.name}`)}">
@@ -238,6 +255,13 @@ export function openReviewSheet(res, draft, ctx) {
     if (!row) return;
     $('[data-kcal]', row).textContent = kcal(it.calories);
     $('[data-macros]', row).innerHTML = macroLine(it);
+    const check = $('[data-check]', row);
+    check.hidden = !it.warning;
+    check.textContent = it.warning ? `Check this: ${it.warning}` : '';
+    // Once Mel changes the food, the numbers are no longer the database's.
+    const ref = $('[data-ref]', row);
+    ref.hidden = !it.reference || it.corrected;
+    ref.textContent = it.reference ? `USDA: ${it.reference}` : '';
     const tag = $('[data-tag]', row);
     tag.hidden = !it.corrected && !it.usual;
     tag.className = `food-tag ${it.corrected ? 'is-edited' : 'is-usual'}`;
@@ -267,6 +291,7 @@ export function openReviewSheet(res, draft, ctx) {
       : '';
     saveBtn.disabled = !items.length || saving || rerunning || adding;
     if (!saving) saveBtn.textContent = items.length ? `Log ${kcal(sum('calories'))} kcal` : 'Log';
+    keep(); // on every change: the phone may close the app without telling us
   }
 
   /** Apply the open edit form. Returns false (after a toast) when a field is invalid. */
@@ -343,7 +368,11 @@ export function openReviewSheet(res, draft, ctx) {
     if (e.key === 'Enter' && e.target.closest('[data-edit-form]')) { e.preventDefault(); if (applyEdit()) draw(); }
   });
 
-  $('[data-cancel]', sheet).onclick = closeSheet;
+  $('[data-cancel]', sheet).onclick = () => {
+    done = true;
+    ctx.keep(null);
+    closeSheet();
+  };
   saveBtn.onclick = async () => {
     if (saving || rerunning || adding || !items.length) return;
     if (!applyEdit()) return;
@@ -355,6 +384,8 @@ export function openReviewSheet(res, draft, ctx) {
     const out = await ctx.save(payload, readMeal(sheet), draft.image || null);
     saving = false;
     if (!out) { draw(); return; }
+    done = true;
+    ctx.keep(null);
     ctx.saved(sheet, draft, items);
   };
 

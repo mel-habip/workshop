@@ -6,7 +6,8 @@ A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicate
 ## What it does
 
 1. **Food tracker** (built): log meals by typing, photo or barcode. Claude Haiku estimates calories,
-   protein, carbs, fat, fibre, sugar and a 1-10 healthiness score. Barcodes use the free Open Food
+   protein, carbs, fat, fibre, sugar and a 1-10 healthiness score; generic foods take their numbers from the USDA list
+   shipped with the app. Barcodes use the free Open Food
    Facts API (no AI cost).
 2. **Gym tracker** (built): log every workout as sets of weight x reps (or minutes/distance for cardio).
 3. **Habit tracker**: wanted, but explicitly out of scope until Mel decides what it should be.
@@ -15,7 +16,8 @@ A self-hosted personal app with one user (Mel). It runs 24/7 on a weak, dedicate
 
 - **AI cost under $10 per year.** The API is called only when Mel taps something (food analysis, a message
   to Pip, Pip's weekly recap, gym "Say sets", Coach review, routine builder), always through `askModel` in
-  `server/ai.js`, on Haiku at low effort. Never
+  `server/ai.js`, on Haiku at low effort. The one
+  exception (Mel, 2026-12-30): food analysis runs at medium effort, then may make one more low-effort call to pick database entries. Never
   add AI calls to page loads or background jobs. Re-logging a past food must not call the AI.
 - **No technical chores for Mel.** One installer script (`install.sh` on Fedora, `install.bat` on Windows) does everything on the laptop.
   Anything new that needs setup goes into that script, not into a list of commands.
@@ -43,9 +45,11 @@ server/fasting.js    Fast timer API, and fastSpans(): stretches without food, fr
 server/gym.js        Gym API handlers (exercises, workouts, sets, routines, PRs, overview, body weight);
                      index.js calls registerGymRoutes(route, helpers), which also registers gym-ai.js
 server/gym-ai.js     Gym AI (on tap only): parse spoken/typed sets, Coach review (8-week digest), routine drafts
+server/usda.js       The food database step: search of server/usda-foods.tsv.gz and the sums (see "Food database")
+server/food-search.js  The search box in "Add manually": typos, half-typed words, other names (no AI)
 server/progression.js  Progression rules (no AI, pure functions; the rules are documented at the top of the file)
 server/db.js         Schema + in-place migrations, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
-server/ai.js         analyzeFood({text, image, answers, usuals}) -> { items, questions }; records token cost in ai_usage; enforces the monthly budget
+server/ai.js         analyzeFood({text, image, answers, usuals}) -> { items, questions }, pickReferences(list); records token cost in ai_usage; enforces the monthly budget
 server/update.js     The "Update now" button: leaves a request file for systemd, reads the updater's status (see "Update button")
 server/admin.js      Settings-tab backend: usage analytics, data overview, daily backups, exports, clean-up, about
 server/assistant.js  Pip, the chat assistant: persona (top of file), data digest, pattern detection, tools (read + log),
@@ -65,6 +69,10 @@ public/js/core.js    Shared helpers (api, esc, toast, sheets, dates, settings ca
 public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
 public/js/food/amount.js   Reads, scales and compares food amounts (pure functions, imported by the server too)
+public/js/food/check.js    "Do the numbers add up?" warnings (pure function, no AI) for the review sheet and food form
+public/js/food/manual.js   "Add manually": search Mel's foods and the USDA list, pick a portion, or type the numbers
+public/js/food/health.js   The health score rubric (pure, imported by the server too; see "Health score"); health-sheet.js shows it on tap
+public/js/food/pending.js  The estimate waiting to be logged, kept on the phone
 public/js/gym/plates.js    Plate calculator maths in the gym unit (pure functions); plate-sheet.js is its sheet
 public/js/gym/superset.js  Superset grouping, moving and rest rules (pure functions, imported by the server too)
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
@@ -78,7 +86,7 @@ public/js/dictate.js Shared Web Speech dictation helper (wireMic, startDictation
 public/manifest.webmanifest, sw.js, icons/   PWA install support. Logo: "Curls" (Mel's pick, 2026-12-23), source `icons/curls.svg`; the PNGs are
                      browser renders of it (192 and 512 with 22% rounded corners, maskable full-bleed). Chrome only notices a
                      changed icon when its file name changes, so a new logo needs new file names.
-scripts/             Installer helpers, demo data and checks
+scripts/             Installer helpers, demo data, checks, health-check.mjs (run by the updater) and build-food-db.mjs (refreshes the USDA list)
 install.sh, update.sh   Fedora installer / updater (shared functions in scripts/fedora-common.sh)
 install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 ```
@@ -160,6 +168,19 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   does not want to know. Never describe them in these notes, a pull request, a release summary or chat. Checked in headless Chromium at 360 px with a stand-in for the AI.
 - 2026-12-25: v0.6.1 is on the real laptop: "Update now" installed its first new version. v0.6.2 adds two more surprises (same rule: not described here).
   Checked in headless Chromium at 360 px. **Not tried:** a real phone.
+- 2026-12-30: v0.7.0. Badge sheets say "How you got it" (what it asked, the day, what did it), and an XP history screen (`#xp`, from the
+  level card on Trophies). Every badge value and the XP total were unchanged on demo data. Checked with `scripts/test-fun.mjs` and in
+  headless Chromium at 360 px. **Not tried:** a real phone.
+- 2026-12-30: v0.8.0. More accurate food analysis: medium effort, the USDA food database, and a "Check this" warning when numbers do not add
+  up. Checked with `scripts/test-food-db.mjs` and in headless Chromium at 360 px against a fake model API (no API key). **Not tried:** the real
+  model, so how good its search words and picks are, what an analysis now costs, and how long it takes.
+- 2026-12-30: v0.9.0. Pip's food logging uses saved numbers and the USDA list; "Add manually" searches both and offers portion sizes.
+  Checked with `scripts/test-food-db.mjs` and in headless Chromium at 360 px against a fake model API. **Not tried:** how the real model fills
+  Pip's `grams` / `lookup` / `stated`, a real phone.
+- 2026-12-30: v0.10.0. Audit fixes (update check, plateau resets, today's weight carried to later sets, stuck buttons, barcode without
+  energy, unlogged estimates kept) and the health score rubric. Checked with the test scripts, `health-check.mjs` against good and broken
+  copies, and headless Chromium at 360 px against a fake model API. **Not tried:** the check under real systemd, how closely the real model
+  follows the rubric, a real phone. The update to v0.10.0 is still run by the older updater; the new check guards the ones after it.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -236,19 +257,25 @@ shown to Mel as-is in a toast, so write it for a person.
 - The app has no rights over its own code. `POST` only creates the empty file `data/update-request`. The systemd path unit
   `mels-workshop-update.path` (written by `install_updater` in `scripts/fedora-common.sh`, run from `install.sh`) sees it and runs `update.sh` as root, which
   deletes the file unread and reports in `/run/mels-workshop-update/status`. **Never let the app pass anything to it** (a branch, a version, a URL).
-- `update.sh` goes back to the previous commit when the new version does not start or npm fails.
+- `update.sh` goes back to the previous commit when the new version does not start, is not whole, or npm fails. "Whole" is
+  `scripts/health-check.mjs`, run by `restart_app`: every file the page loads answers, the browser modules parse and link (missing files and
+  imports are caught), and the main GET routes answer. Only its exit code 3 fails an update, so a check that cannot run never blocks one.
+  A new screen or GET route the app cannot do without goes into its list. The updater that is running is the one from before the pull, so
+  changes to it take effect from the following update.
 - Because there is no login, `index.js` refuses writes that a browser marks as coming from another website (`Sec-Fetch-Site: cross-site`).
 
 ### Food
 A food **item** (not yet saved): `{ name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note }`.
 A food **entry** (saved) is an item plus `{ id, date, meal, source, created_at, photo }`. `photo` is a file name or null;
 the image is served at `/photos/<photo>` (files live in `data/photos/`, so backing up means copying the whole `data` folder).
-`meal` is one of `breakfast | lunch | dinner | snack`. `source` is `ai | barcode | manual | relog`.
+`meal` is one of `breakfast | lunch | dinner | snack`. `source` is `ai | barcode | manual | relog | database` (`database` = picked from the
+USDA list by search; remembered like an accepted estimate unless sent with `corrected: true`).
 
 - `GET /api/food?date=YYYY-MM-DD` -> `{ date, entries: [entry], totals: { calories, protein, carbs, fat, fiber, sugar, health_score }, fasted: bool }`
   (`totals.health_score` is the calorie-weighted average, or null with no entries)
 - `POST /api/food/analyze` body `{ text?, image?, answers? }` (`image` is a `data:image/jpeg;base64,...` URL; text with an
-  image is Mel's description of the photo) -> `{ items: [item + { usual, memory_id? }], questions: [{ question, options }] }`.
+  image is Mel's description of the photo) -> `{ items: [item + { usual, memory_id?, reference? }], questions: [{ question, options }] }`.
+  `reference` is the USDA food the numbers came from (shown in the review sheet, not saved).
   Does not save. `usual: true` means the item came from food memory (the server forces the remembered name and the
   remembered numbers, scaled when the amounts can be compared). `questions` (0-2, each with 2-4 short options)
   only for vague, calorie-dense input; the client re-runs once with `answers: [{ question, answer }]`, which never asks again.
@@ -261,6 +288,10 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
   name, the weight per piece or a nutrient is stored as a corrected memory (`remembered: true`); a bigger or smaller amount is not.
 - `DELETE /api/food/:id` -> `{ ok: true }`
 - `GET /api/food/recent` -> `{ items: [item] }` up to 15 distinct foods (by name+quantity), most recent first
+- `GET /api/food/search?q=` (2+ characters) -> `{ mine: [memory], foods: [{ name, per100, portions: [{ label, grams }], health_score, health_note }], partial }`: up to
+  5 of Mel's saved foods and 25 USDA foods, best first, no AI. `portions[0]` is the suggested one (USDA's typical amount where it has
+  one). `partial`: no food had every word. Ranking rules are in `server/food-search.js` (typos, prefixes, `OTHER_NAMES`); it is
+  word matching, not meaning, because a semantic search needs a model on each keystroke.
 - `PUT /api/food/day/:date` body `{ fasted: bool }` -> `{ date, fasted }`. Marks a day as deliberately fasted (ate nothing).
   409 if the day has entries. Saving food on a fasted day clears the mark automatically.
 - `GET /api/food/history?end=YYYY-MM-DD&days=7` -> `{ days: [{ date, entries, fasted, calories, protein, carbs, fat }] }` oldest first,
@@ -268,7 +299,27 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
   simply not logged and must be left out of averages; a fasted day counts as a real 0 kcal day.
 - `GET /api/food/lifetime` -> `{ calories, protein, entries, days, since }` everything ever logged, added up (`since` = first date or null).
 - `GET /api/food/barcode/:code` -> `{ name, brand, serving_g, per100: { calories, protein, carbs, fat, fiber, sugar }, health_score, health_note }`
-  or 404 when Open Food Facts has no such product. `serving_g` may be null.
+  or 404 when Open Food Facts has no such product. `serving_g` may be null. `per100.calories` is null when the product lists no energy
+  (kJ is converted): the app asks Mel for the label's number instead of logging 0.
+
+Food database (`server/usda.js`, `server/usda-foods.tsv.gz`): USDA FoodData Central SR Legacy (2018-04) + FNDDS (2024-10-31), 12,727
+foods per 100 g, public domain, no key and no network. The estimate gives each item search words (`lookup`, empty for branded or restaurant
+food and numbers Mel said himself) and `grams`; the server takes the 12 closest entries by words, a second call picks the same food or none,
+and the server works out the numbers. Skipped for usual foods (Mel's numbers win, including accepted earlier estimates). An entry whose
+calories are over 1.7x off the estimate (and by more than 30 per 100 g) is refused, which catches dry-for-cooked. A picked food brings the
+rubric's health score and note. If the second call fails, the estimate stands. Pip's `log_food` goes through the same steps (`groundEstimates` in
+`server/food.js`: saved foods by name, then the database), except items flagged `stated` (Mel gave the numbers). Each analysis or Pip meal can
+record two `ai_usage` rows. The data file also holds up to 6 portions per food (27,888 in all).
+
+Health score (Mel, 2026-12-30): one rubric, `public/js/food/health.js`. Per 100 g, start at 6, points for the kind of food, protein and
+fibre, points off for saturated fat, sugar, sodium, energy density and processing; drinks have their own short scale. It scores every USDA
+food on load from the data file's `kind`, saturated fat and sodium (`kind` comes from USDA's categories in `build-food-db.mjs`). The AI is
+told the same rules (`AI_RUBRIC`) for foods not on the list; barcodes keep Nutri-Score; typed foods have none. The score's reasons are
+stored as `health_note`. Tapping any score chip (`healthBadge`) opens the explanation. Change the numbers, `RULES` and `AI_RUBRIC` together.
+Saved entries and usuals keep the score they were saved with.
+
+An estimate not yet logged is kept in `localStorage['food.pending']` (3 days): the review sheet ignores taps outside it, and after Back, a
+tab switch or a late answer the Food screen shows a "Not logged yet" card.
 
 Food amounts (`public/js/food/amount.js`): `quantity` stays one text field, read as a count plus a total weight, e.g. `1 block (500 g)`,
 `2 large (100 g)`, `200 g`; the AI is told to always include the weight. Changing the count or the weight scales every nutrient.
@@ -440,7 +491,7 @@ How it works:
 
 - Screens are ES modules exporting `render(view, params)`; `view` is the `#view` element, already
   emptied. `main.js` maps hashes: `#food`, `#gym`, `#workout/ID`, `#exercises`, `#exercise/ID`, `#routines`, `#chat` (Pip),
-  `#settings`, `#trophies` (no tab of its own).
+  `#settings`, `#trophies` and `#xp` (no tab of their own).
 - UI that must outlive a screen change (the gym rest timer bar) is appended to `<body>`, not `#view`, and keeps its state in
   `localStorage` as absolute timestamps; `main.js` re-imports `gym/rest.js` at startup when a timer is stored.
 - Import helpers from `./core.js`; do not re-implement fetch, escaping, toasts or sheets.
@@ -471,16 +522,22 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
   weekly goal), food (5+ days logged or fasted) and fasting (a fasted day or a timed fast of 16+ h); runs only count weeks.
 - **Changing ladders.** Earned tiers are stored by position: only add tiers at the end of a ladder, never insert, remove or change earlier ones, and give
   `lb` ladders the same length. "The Long Quiet" (longest fast) stops at 72 hours on purpose: do not reward longer fasts.
+- **How badges count.** A badge has `points(ctx)`, not a number: the dated steps `{ date, v, note }` behind it. Its value is the highest `v`,
+  and the first step reaching a tier's threshold is that tier's date and "How you got it" note. Secret badges also need `how` (shown once earned).
+  XP is `xpEvents(ctx)` (dated events); the level is their sum, so the history screen always matches it. A new XP source goes there.
+  Both are recalculated, so after edits or goal changes a badge can have no proof left (`how.note` null; the badge stays).
 - **API.** `POST /api/fun/check` body `{ today, tz, after: open|food|fast|pr|finish|weight, date?, workout_id?, fast_id? }` ->
   `{ retro, badges, moments, level, quick, marks, counts, since }` (awards new badges; `moments` are one-off celebrations
   such as protein goal hit, weekly goal hit, workout finished, recap of yesterday/last week, level-up; each fires once).
-  `GET /api/fun/trophies?today=` -> everything the trophy screen shows. `GET /api/fun/state?today=` -> small summary
+  `GET /api/fun/trophies?today=` -> everything the trophy screen shows (earned badges carry
+  `how: { need, date, note }`, and earned ladder steps a `date`). `GET /api/fun/xp?today=` -> `{ level, sources: [{ label, xp }], days: [{ date,
+  xp, total, level, level_ups, items: [{ art, label, detail, xp }] }] }` newest first. `GET /api/fun/state?today=` -> small summary
   (level, unseen count, quick stats). `POST /api/fun/seen` clears NEW tags. `POST /api/fun/mark` body `{ key, today, n? }`
   records a toy event (`key` matches `^[a-z][a-z0-9_]{0,23}$`, max 60 keys, last 100 dates each).
 - **Client, `public/js/fun/`.** `index.js` (event entry: `on(event, ...)`, presents check results), `celebrate.js`
   (canvas confetti scaled 1-3, cheer-card queue in `#fun-root`, calm mode), `lines.js` (all copy pools, no-repeat picker,
   date/season taglines, "useless but true" stats), `whimsy.js` (rare random events, seasonal touches, small toys),
-  `trophies.js` (the `#trophies` screen: level orb, rhythm, stats, badge grid, badge sheet), `extras.js` (misc. extras).
+  `trophies.js` (the `#trophies` screen: level orb, rhythm, stats, badge grid, badge sheet), `xp.js` (the `#xp` screen), `extras.js` (misc. extras).
 - **Hooks in other screens** are one line each via `fun(event, ...)` exported from `core.js` (lazy-imports the module,
   never throws): `food.js` (`foodScreen`, `food` after save / log again, `fast`), `food/fasting.js` (`fastEnd`), `gym/workout.js` (`pr` replaces the old
   PR toast, `finish` after the summary opens), `gym/home.js` (`gymScreen` adds the level chip, `weight`), `main.js` (`boot`).

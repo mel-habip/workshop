@@ -56,7 +56,7 @@ main() {
   if ! restart_app; then
     show_log
     if go_back "$before" "$after" && install_packages "$node" && restart_app; then
-      fail 'The new version did not start, so the previous one is running again. Nothing is lost.'
+      fail 'The new version did not work, so the previous one is running again. Nothing is lost.'
     fi
     fail 'The app did not answer. The messages above should say why.' 'If they do not help, run "sudo bash install.sh"; it repairs the setup.'
   fi

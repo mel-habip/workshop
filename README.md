@@ -41,7 +41,7 @@ What it changes on the laptop: installs Node.js and Tailscale, adds the `mels-wo
 
 ## Updating
 
-Fedora: Settings -> About -> **Update now**, or on the laptop `cd /opt/mels-workshop && sudo bash update.sh`. The button appears after `install.sh` has run once with v0.6.0 or later. If a new version does not start, the updater goes back to the previous one.
+Fedora: Settings -> About -> **Update now**, or on the laptop `cd /opt/mels-workshop && sudo bash update.sh`. The button appears after `install.sh` has run once with v0.6.0 or later. If a new version does not start or is incomplete, the updater goes back to the previous one.
 
 Windows: double-click **update.bat**. (With a ZIP download, download a new ZIP and copy its files over the folder, keeping `data` and `.env`.)
 
@@ -68,7 +68,7 @@ Settings -> AI usage has a monthly budget (default $0.80). Once this month's AI 
 
 ## What it costs
 
-The AI features use Claude Haiku: a fraction of a cent per logged meal or chat message. The monthly cap in Settings keeps a year under $10. Barcode scans and re-logging a food you have eaten before are free. Tailscale and everything else is free.
+The AI features use Claude Haiku: a fraction of a cent per logged meal or chat message. The monthly cap in Settings keeps a year under $10. Numbers for plain foods come from USDA FoodData Central (U.S. Department of Agriculture, fdc.nal.usda.gov), which is stored with the app. Barcode scans and re-logging a food you have eaten before are free. Tailscale and everything else is free.
 
 ## Troubleshooting
 

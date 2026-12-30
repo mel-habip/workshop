@@ -15,7 +15,7 @@ const SIZES = new Set(['small', 'medium', 'large', 'big', 'extra', 'xl', 'regula
 const COUNTED = new Set(`egg block slice piece cup scoop bowl plate serving portion can bottle glass mug handful wrap cookie banana
   apple bar pack packet spoon spoonful tablespoon teaspoon fillet filet breast thigh wing strip square cube ball stick roll bun pancake
   waffle meatball nugget taco burger sausage cracker biscuit chip date almond nut carrot tomato potato clove pot tub tin carton
-  shot pint patty sandwich`.split(/\s+/));
+  shot pint patty sandwich container package`.split(/\s+/));
 
 const singular = (w) => {
   if (w === 'patties') return 'patty';
@@ -63,7 +63,9 @@ export function parseAmount(text) {
   let g = null;
   let ml = false;
   let each = false;
-  const w = new RegExp(`(\\d+(?:[.,]\\d+)?)\\s*(${UNIT})\\b(\\s+each)?`, 'i').exec(tail);
+  // A weight in brackets is the total; otherwise the first one. "6 oz container (170 g)" keeps its "6 oz".
+  const weightIn = (open, close) => new RegExp(`${open}(\\d+(?:[.,]\\d+)?)\\s*(${UNIT})\\b(\\s+each)?${close}`, 'i').exec(tail);
+  const w = weightIn('(?<=\\()', '(?=\\s*\\))') || weightIn('', '');
   if (w) {
     const unit = w[2].toLowerCase();
     each = Boolean(w[3]) || /^[x×]\s*$/i.test(tail.slice(0, w.index));
