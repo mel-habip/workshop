@@ -46,6 +46,7 @@ server/gym.js        Gym API handlers (exercises, workouts, sets, routines, PRs,
                      index.js calls registerGymRoutes(route, helpers), which also registers gym-ai.js
 server/gym-ai.js     Gym AI (on tap only): parse spoken/typed sets, Coach review (8-week digest), routine drafts
 server/usda.js       The food database step: search of server/usda-foods.tsv.gz and the sums (see "Food database")
+server/food-search.js  The search box in "Add manually": typos, half-typed words, other names (no AI)
 server/progression.js  Progression rules (no AI, pure functions; the rules are documented at the top of the file)
 server/db.js         Schema + in-place migrations, seeding, settings helpers. Exports `db`, `getSettings`, `saveSettings`
 server/ai.js         analyzeFood({text, image, answers, usuals}) -> { items, questions }, pickReferences(list); records token cost in ai_usage; enforces the monthly budget
@@ -69,6 +70,7 @@ public/js/main.js    Hash router
 public/js/food.js, gym.js, settings.js   One module per screen group
 public/js/food/amount.js   Reads, scales and compares food amounts (pure functions, imported by the server too)
 public/js/food/check.js    "Do the numbers add up?" warnings (pure function, no AI) for the review sheet and food form
+public/js/food/manual.js   "Add manually": search Mel's foods and the USDA list, pick a portion, or type the numbers
 public/js/gym/plates.js    Plate calculator maths in the gym unit (pure functions); plate-sheet.js is its sheet
 public/js/gym/superset.js  Superset grouping, moving and rest rules (pure functions, imported by the server too)
 public/js/food/      Food parts: common.js (formatters, item normalising, the food form), review.js (AI review sheet:
@@ -170,6 +172,9 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-30: v0.8.0. More accurate food analysis: medium effort, the USDA food database, and a "Check this" warning when numbers do not add
   up. Checked with `scripts/test-food-db.mjs` and in headless Chromium at 360 px against a fake model API (no API key). **Not tried:** the real
   model, so how good its search words and picks are, what an analysis now costs, and how long it takes.
+- 2026-12-30: v0.9.0. Pip's food logging uses saved numbers and the USDA list; "Add manually" searches both and offers portion sizes.
+  Checked with `scripts/test-food-db.mjs` and in headless Chromium at 360 px against a fake model API. **Not tried:** how the real model fills
+  Pip's `grams` / `lookup` / `stated`, a real phone.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -253,7 +258,8 @@ shown to Mel as-is in a toast, so write it for a person.
 A food **item** (not yet saved): `{ name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note }`.
 A food **entry** (saved) is an item plus `{ id, date, meal, source, created_at, photo }`. `photo` is a file name or null;
 the image is served at `/photos/<photo>` (files live in `data/photos/`, so backing up means copying the whole `data` folder).
-`meal` is one of `breakfast | lunch | dinner | snack`. `source` is `ai | barcode | manual | relog`.
+`meal` is one of `breakfast | lunch | dinner | snack`. `source` is `ai | barcode | manual | relog | database` (`database` = picked from the
+USDA list by search; remembered like an accepted estimate unless sent with `corrected: true`).
 
 - `GET /api/food?date=YYYY-MM-DD` -> `{ date, entries: [entry], totals: { calories, protein, carbs, fat, fiber, sugar, health_score }, fasted: bool }`
   (`totals.health_score` is the calorie-weighted average, or null with no entries)
@@ -272,6 +278,10 @@ the image is served at `/photos/<photo>` (files live in `data/photos/`, so backi
   name, the weight per piece or a nutrient is stored as a corrected memory (`remembered: true`); a bigger or smaller amount is not.
 - `DELETE /api/food/:id` -> `{ ok: true }`
 - `GET /api/food/recent` -> `{ items: [item] }` up to 15 distinct foods (by name+quantity), most recent first
+- `GET /api/food/search?q=` (2+ characters) -> `{ mine: [memory], foods: [{ name, per100, portions: [{ label, grams }] }], partial }`: up to
+  5 of Mel's saved foods and 25 USDA foods, best first, no AI. `portions[0]` is the suggested one (USDA's typical amount where it has
+  one). `partial`: no food had every word. Ranking rules are in `server/food-search.js` (typos, prefixes, `OTHER_NAMES`); it is
+  word matching, not meaning, because a semantic search needs a model on each keystroke.
 - `PUT /api/food/day/:date` body `{ fasted: bool }` -> `{ date, fasted }`. Marks a day as deliberately fasted (ate nothing).
   409 if the day has entries. Saving food on a fasted day clears the mark automatically.
 - `GET /api/food/history?end=YYYY-MM-DD&days=7` -> `{ days: [{ date, entries, fasted, calories, protein, carbs, fat }] }` oldest first,
@@ -286,7 +296,9 @@ foods per 100 g, public domain, no key and no network. The estimate gives each i
 food and numbers Mel said himself) and `grams`; the server takes the 12 closest entries by words, a second call picks the same food or none,
 and the server works out the numbers. Skipped for usual foods (Mel's numbers win, including accepted earlier estimates). An entry whose
 calories are over 1.7x off the estimate (and by more than 30 per 100 g) is refused, which catches dry-for-cooked. Health score and note stay
-the AI's. If the second call fails, the estimate stands. Pip's `log_food` does not use it. Each analysis can now record two `ai_usage` rows.
+the AI's. If the second call fails, the estimate stands. Pip's `log_food` goes through the same steps (`groundEstimates` in
+`server/food.js`: saved foods by name, then the database), except items flagged `stated` (Mel gave the numbers). Each analysis or Pip meal can
+record two `ai_usage` rows. The data file also holds up to 6 portions per food (27,888 in all).
 
 Food amounts (`public/js/food/amount.js`): `quantity` stays one text field, read as a count plus a total weight, e.g. `1 block (500 g)`,
 `2 large (100 g)`, `200 g`; the AI is told to always include the weight. Changing the count or the weight scales every nutrient.

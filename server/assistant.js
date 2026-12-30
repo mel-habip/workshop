@@ -12,7 +12,8 @@
 import { z } from 'zod';
 import { db, getSettings } from './db.js';
 import { UNITS, fromKg, toKg } from '../public/js/units.js';
-import { askModel, AiError, hasCredentials } from './ai.js';
+import { askModel, AiError, hasCredentials, GRAMS_HINT, LOOKUP_HINT } from './ai.js';
+import { groundEstimates } from './food.js';
 import { computePrs, e1rm } from './gym.js';
 import { activeFast, fastSpans, longestSpan, timedFasts } from './fasting.js';
 
@@ -41,7 +42,7 @@ LOGGING (write tools)
 - When Mel's own latest message says Mel ate or drank something, did sets or a workout, weighed in, or fasted, log it straight away with the tools. No confirmation step; Mel wants it to just happen. Then confirm in one short, upbeat line (two at most). The app shows a receipt with an Undo button under your reply, so do not repeat every number and do not explain how to undo unless asked.
 - Dates: default to today. Resolve "yesterday", "last Tuesday" etc. with the dates in <mel_data>. Never log in the future.
 - Meals: take breakfast/lunch/dinner/snack from Mel's words, otherwise from the time of day (before 11:00 breakfast, 11-15 lunch, 15-17 snack, after 17:00 dinner).
-- Food: split a meal into its individual foods and estimate each for the amount eaten (one typical serving when unstated, and say so in quantity). Use standard nutrition values; branded or restaurant items use published figures if known. Count each ingredient once. health_score is 1-10 (10 = whole, nutrient-dense; 1 = ultra-processed, sugary or fried) with a short health_note. If Mel has logged the same food before (favourites below, or search with food_log), reuse those values.
+- Food: split a meal into its individual foods and estimate each for the amount eaten (one typical serving when unstated, and say so in quantity). After your call the app puts in Mel's own numbers for foods Mel has saved and checks plain foods against the USDA database (that is what grams and lookup are for), so take any totals you mention from the tool result. Use standard nutrition values; branded or restaurant items use published figures if known. Count each ingredient once. health_score is 1-10 (10 = whole, nutrient-dense; 1 = ultra-processed, sugary or fried) with a short health_note. If Mel has logged the same food before (favourites below, or search with food_log), reuse those values.
 - Lifts and body weight: pass the number exactly as Mel said it, never converted. Pass "unit" only if Mel named one (kg or lb); without it the app uses Mel's own setting (see Units in <mel_data>, where gym weights and body weight can differ). Pass the distance unit (km or mi). The app converts and reports it: when the tool reports a conversion, mention it in your reply. "3 sets of 10" is one set entry with count 3. Use exact names from the EXERCISE LIBRARY. Only pass new_exercise when Mel clearly names an exercise that is not in the library.
 - Ask one short question INSTEAD of logging when something essential is unclear: which exercise (the tool says there is no match or several), missing reps or weight, which day, or a number that looks implausible (a 1000 kg bench, a 9000 kcal sandwich). Do not ask about things you can reasonably estimate, such as portion sizes. If a tool rejects a value as implausible, ask Mel; pass confirmed: true only after Mel confirms it.
 - You can only ADD entries. You cannot edit or delete anything already logged, and you must say so if asked: food is edited or deleted by tapping the entry on the Food tab; sets and workouts on the Gym tab; body weight on the Gym tab. Something you just logged can be removed with Undo on its receipt.
@@ -653,6 +654,9 @@ const FoodItem = z.object({
   sugar: z.number().describe('grams'),
   health_score: z.number().int().describe('1-10; 10 = whole, nutrient-dense; 1 = ultra-processed, sugary or fried'),
   health_note: z.string().describe('One short phrase explaining the score'),
+  grams: z.number().describe(GRAMS_HINT),
+  lookup: z.string().describe(LOOKUP_HINT),
+  stated: z.boolean().optional().describe('true when Mel said the calories or macros, so the app keeps them exactly'),
 });
 const SetIn = z.object({
   weight: z.number().optional().describe('Weight per rep in the unit given by `unit`. Omit or 0 for bodyweight.'),
@@ -758,10 +762,10 @@ const TOOLS = {
       date: Day, meal: z.enum(MEALS), items: z.array(FoodItem),
       confirmed: z.boolean().optional().describe('true only after Mel confirmed a value the tool called implausible'),
     }),
-    run(input, ctx) {
+    async run(input, ctx) {
       const date = checkDay(input.date, ctx);
       if (!input.items.length || input.items.length > 15) throw new ToolError('Give 1 to 15 items.');
-      const items = input.items.map((it) => {
+      const estimates = input.items.map((it) => {
         const name = clean(it.name, 80);
         if (!name) throw new ToolError('Each item needs a name.');
         for (const key of ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar']) {
@@ -769,8 +773,10 @@ const TOOLS = {
         }
         if (it.calories > 10000 || it.protein > 600) throw new ToolError(`${name}: those numbers are impossible for one entry. Ask Mel what was meant.`);
         if (it.calories > 2500 && !input.confirmed) throw new ToolError(`${name}: ${r0(it.calories)} kcal for one item looks implausible. Ask Mel to confirm before logging.`);
-        return { ...it, name, quantity: clean(it.quantity, 60), health_score: Math.min(10, Math.max(1, Math.round(it.health_score))), health_note: clean(it.health_note, 80) };
+        return { ...it, name, quantity: clean(it.quantity, 60), health_score: Math.min(10, Math.max(1, Math.round(it.health_score))), health_note: clean(it.health_note, 80), lookup: clean(it.lookup, 100) };
       });
+      // Same as the Food tab: Mel's saved numbers first, then the food database.
+      const items = await groundEstimates(estimates, { said: ctx.said, onCost: ctx.onCost });
       const ins = db.prepare(
         `INSERT INTO food_entries (date, meal, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ai')`,
@@ -981,7 +987,7 @@ const TOOL_DEFS = Object.entries(TOOLS).map(([name, t]) => {
   return { name, description: t.description, input_schema };
 });
 
-function runTool(use, ctx) {
+async function runTool(use, ctx) {
   const t = TOOLS[use.name];
   let out;
   let isError = false;
@@ -992,7 +998,7 @@ function runTool(use, ctx) {
     // The same write twice in one message is a model hiccup, never something Mel asked for.
     const sig = `${use.name}:${JSON.stringify(parsed.data)}`;
     if (ctx.seen.has(sig)) throw new ToolError('Already done in this message: not logged twice.');
-    out = t.run(parsed.data, ctx);
+    out = await t.run(parsed.data, ctx);
     if (use.name.startsWith('log_') || use.name === 'mark_fasted') ctx.seen.add(sig);
   } catch (err) {
     isError = true;
@@ -1073,8 +1079,8 @@ async function postMessage({ body }) {
     // Operator channel after the cached prefix: the time changes every minute, so it stays out of the system prompt.
     { role: 'system', content: `Mel's local time now: ${dow(today)} ${today} ${clock}.` },
   ];
-  const ctx = { today, tz, actions: [], seen: new Set() };
   let cost = 0;
+  const ctx = { today, tz, actions: [], seen: new Set(), said: text, onCost: (c) => { cost += c; } };
   let outTokens = 0;
   let reply = '';
   let steps = 0;
@@ -1097,7 +1103,8 @@ async function postMessage({ body }) {
         if (!reply) reply = res.stop_reason === 'max_tokens' ? 'I talked myself into a corner there. Ask me again, maybe a bit narrower?' : 'Hmm, I lost my train of thought. Try again?';
         break;
       }
-      const results = uses.map((u) => runTool(u, ctx));
+      const results = [];
+      for (const u of uses) results.push(await runTool(u, ctx)); // one at a time: writes must not overlap
       for (const u of uses) if (!u.name.startsWith('log_') && u.name !== 'mark_fasted') toolLog.push(`${u.name}(${clean(JSON.stringify(u.input), 80)})`);
       if (steps === MODEL_STEPS) {
         reply = textOf(res) || 'That took more digging than I am allowed per message. Try asking something narrower?';

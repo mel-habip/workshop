@@ -151,7 +151,7 @@ export function openManageSheet(ctx) {
       <div class="list" data-mem-list>${list.map((f) => `
         <div class="food-manage-row">
           <div class="grow">
-            <div class="food-manage-title"><span class="food-entry-name">${esc(f.name)}</span>${f.source === 'corrected' ? '<span class="food-tag is-edited">yours</span>' : '<span class="food-tag">AI</span>'}</div>
+            <div class="food-manage-title"><span class="food-entry-name">${esc(f.name)}</span>${f.source === 'corrected' ? '<span class="food-tag is-edited">yours</span>' : '<span class="food-tag">saved</span>'}</div>
             <div class="food-entry-meta small">
               ${f.quantity ? `<span class="food-entry-qty muted">${esc(f.quantity)}</span>` : ''}${macroLine(f)}
               <span class="muted">×${esc(f.times_used)}</span>

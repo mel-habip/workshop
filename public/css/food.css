@@ -105,6 +105,15 @@
   padding: 0 var(--s2); gap: 0; font-size: 13px; color: var(--accent); flex: none;
 }
 .food-recent-more svg { width: 16px; height: 16px; }
+/* Search in "Add manually" */
+.food-manual-entry, .food-manual-form { display: flex; flex-direction: column; gap: var(--s4); }
+.food-manual-form { gap: var(--s3); }
+.food-results { display: flex; flex-direction: column; margin-top: calc(-1 * var(--s2)); }
+.food-result { display: flex; flex-direction: column; gap: 2px; min-height: 48px; justify-content: center; padding: var(--s2) 0; border: 0; border-bottom: 1px solid var(--border); background: none; text-align: left; cursor: pointer; }
+.food-result:active { opacity: 0.7; }
+.food-result-name { line-height: 1.3; overflow-wrap: anywhere; }
+.food-result-meta { display: flex; justify-content: space-between; gap: var(--s2); }
+.food-sizes { flex: none; margin: 0 calc(-1 * var(--s4)); padding: 0 var(--s4) 2px; scroll-padding-inline: var(--s4); }
 .food-chip.is-fav { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); gap: 6px; padding-left: var(--s2); }
 .food-chip-star { display: inline-flex; color: var(--warn); }
 .food-chip-star svg { width: 15px; height: 15px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }

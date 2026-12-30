@@ -66,20 +66,30 @@ export function parseData(tsv) {
     const cells = line.split('\t');
     const food = { name: cells[0] };
     NUTRIENTS.forEach((k, i) => { food[k] = cells[i + 1] === '' || cells[i + 1] === undefined ? null : Number(cells[i + 1]); });
+    food.survey = cells[7] === '1'; // a food as people eat it (FNDDS), not an ingredient
+    food.portions = (cells[8] || '').split('~').filter(Boolean).map((p) => {
+      const [label, grams] = p.split('|');
+      return { label, grams: Number(grams) };
+    });
     return food;
   });
 }
 
-let find; // read on the first analysis, not at startup
-function search(query) {
-  if (!find) {
+let foods; // read on first use, not at startup
+export function allFoods() {
+  if (!foods) {
     try {
-      find = buildIndex(parseData(gunzipSync(readFileSync(DATA_FILE)).toString('utf8')));
+      foods = parseData(gunzipSync(readFileSync(DATA_FILE)).toString('utf8'));
     } catch (err) {
-      console.error('Food database not loaded, estimates go unchecked:', err.message);
-      find = () => [];
+      console.error('Food database not loaded:', err.message);
+      foods = [];
     }
   }
+  return foods;
+}
+let find;
+function search(query) {
+  find ??= buildIndex(allFoods());
   return find(query);
 }
 

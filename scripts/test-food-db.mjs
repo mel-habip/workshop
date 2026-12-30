@@ -1,10 +1,15 @@
-// Checks for the numbers check (public/js/food/check.js) and the food database step (server/usda.js).
+// Checks for the numbers check (public/js/food/check.js), the food database step (server/usda.js), the search in
+// "Add manually" (server/food-search.js) and what Pip's logging goes through (groundEstimates in server/food.js).
 // Run: node scripts/test-food-db.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { checkNumbers } from '../public/js/food/check.js';
 import { buildIndex, checkAgainstReference, fromReference, parseData, DATA_FILE } from '../server/usda.js';
+import { buildSearch } from '../server/food-search.js';
+import { parseAmount } from '../public/js/food/amount.js';
 
 let n = 0;
 const check = async (name, fn) => { await fn(); n++; console.log(`ok  ${name}`); };
@@ -107,4 +112,56 @@ await check('the shipped USDA list loads and finds everyday foods', () => {
   assert.ok(all.filter((f) => checkNumbers({ ...f, quantity: '100 g' })).length < all.length / 200, 'the numbers check cries wolf');
 });
 
+const all = parseData(gunzipSync(readFileSync(DATA_FILE)).toString('utf8'));
+const lookUp = buildSearch(all);
+const names = (q) => lookUp(q, 8).foods.map((f) => f.name);
+
+await check('search forgives typos, half-typed words and other names', () => {
+  for (const [query, expect] of [
+    ['chicken breast', /^Chicken breast/], ['chiken brest', /^Chicken breast/], ['chicken brea', /^Chicken breast/],
+    ['eggs', /^Egg, whole/], ['yoghurt greek', /^Yogurt, Greek/], ['porridge', /^Oat/], ['soda', /^Soft drink/],
+    ['banana', /^Banana, raw/], ['salmon', /^Fish, salmon/], ['white bread', /^Bread, white/], ['coffee', /^Coffee, (NS|brewed)/],
+  ]) assert.ok(names(query).slice(0, 4).some((x) => expect.test(x)), `${query}: ${names(query).slice(0, 4).join(' | ')}`);
+  assert.deepEqual(names('zzzzqq'), []);
+  assert.deepEqual(names(''), []);
+  assert.equal(lookUp('banana qqqq').partial, true);
+  assert.equal(lookUp('banana').partial, false);
+});
+
+await check('every portion reads back as its own weight', () => {
+  let count = 0;
+  for (const f of all) {
+    for (const p of f.portions) {
+      const g = parseAmount(`${p.label} (${Math.round(p.grams)} g)`).g;
+      assert.ok(Math.abs(g - p.grams) <= Math.max(2, p.grams * 0.04), `${f.name}: ${p.label} ${p.grams} read as ${g}`);
+      count++;
+    }
+  }
+  assert.ok(count > 20000);
+  assert.ok(lookUp('egg whole raw').foods[0].portions.length);
+});
+
+const dir = mkdtempSync(path.join(tmpdir(), 'food-db-'));
+process.env.DATA_DIR = dir;
+delete process.env.ANTHROPIC_API_KEY; // the second model call fails here, so no network is used
+delete process.env.ANTHROPIC_AUTH_TOKEN;
+const { groundEstimates, foodKey } = await import('../server/food.js');
+const { db } = await import('../server/db.js');
+
+await check("Pip's foods get Mel's saved numbers, and numbers Mel said are left alone", async () => {
+  db.prepare(`INSERT INTO food_memory (key, name, quantity, calories, protein, carbs, fat, source, last_used)
+    VALUES (?, 'Protein bar', '1 bar (60 g)', 210, 21, 20, 6, 'corrected', '2026-01-01')`).run(foodKey('Protein bar'));
+  const bar = { ...food('protein bar', '2 bars (120 g)', 500, 30, 50, 20), lookup: '', grams: 120 };
+  const quiet = console.error;
+  console.error = () => {};
+  const [mine, said, plain] = await groundEstimates([bar, { ...bar, stated: true }, { ...rice, usual: undefined }]);
+  console.error = quiet;
+  assert.equal(mine.calories, 420);
+  assert.equal(mine.name, 'Protein bar');
+  assert.equal(said.calories, 500);
+  assert.ok(!('lookup' in said) && !('stated' in said));
+  assert.equal(plain.calories, 240); // no model to choose an entry: the estimate stands
+});
+
+rmSync(dir, { recursive: true, force: true });
 console.log(`${n} checks passed`);

@@ -7,6 +7,10 @@ import { db, getSettings } from './db.js';
 const PRICE_IN = 0.1;
 const PRICE_OUT = 0.5;
 
+/** How the model is asked for the two things the food database step needs (also used by Pip's log_food). */
+export const GRAMS_HINT = 'The total weight in quantity, in grams (ml for drinks)';
+export const LOOKUP_HINT = 'Search words for a generic food database: the food itself first, then its form and how it was cooked, American English, e.g. "chicken breast meat roasted", "rice white long grain cooked", "egg whole fried", "milk 2% milkfat". Empty string for branded, packaged or restaurant foods, and when the person gave the numbers themselves';
+
 const FoodItem = z.object({
   name: z.string().describe('Short food name, e.g. "Scrambled eggs"'),
   quantity: z.string().describe('Amount eaten: count or measure, then the total weight in brackets, e.g. "2 large (100 g)", "1 block (350 g)", "1 cup (240 ml)"; just "200 g" when it is not counted'),
@@ -19,8 +23,8 @@ const FoodItem = z.object({
   health_score: z.number().describe('Integer 1-10. 10 = whole, nutrient-dense food; 1 = ultra-processed, sugary or fried'),
   health_note: z.string().describe('One short phrase explaining the score'),
   usual: z.number().describe('Number of the usual food (#N) this item was based on, or 0'),
-  grams: z.number().describe('The total weight in quantity, in grams (ml for drinks)'),
-  lookup: z.string().describe('Search words for a generic food database: the food itself first, then its form and how it was cooked, American English, e.g. "chicken breast meat roasted", "rice white long grain cooked", "egg whole fried", "milk 2% milkfat". Empty string for branded, packaged or restaurant foods, and when the person gave the numbers themselves'),
+  grams: z.number().describe(GRAMS_HINT),
+  lookup: z.string().describe(LOOKUP_HINT),
 });
 const FoodQuestion = z.object({
   question: z.string().describe('Short question, at most 8 words'),
@@ -85,7 +89,7 @@ export function monthlySpend() {
  */
 // Optional, for the chat assistant (server/assistant.js): `tools` (tool definitions) and `raw: true`, which returns the whole
 // Messages API response with `cost_usd` added, so the caller can run its own bounded tool loop.
-export async function askModel({ system, messages, schema, maxTokens = 4000, effort = 'low', tools, raw = false }) {
+export async function askModel({ system, messages, schema, maxTokens = 4000, effort = 'low', tools, raw = false, onCost }) {
   // Spending guard first, so it holds even before a key is configured. Never lets a month overrun.
   const spend = monthlySpend();
   if (spend.cost_usd >= spend.budget) {
@@ -130,6 +134,7 @@ export async function askModel({ system, messages, schema, maxTokens = 4000, eff
   const cacheRead = u.cache_read_input_tokens ?? 0;
   const cacheWrite = u.cache_creation_input_tokens ?? 0;
   const cost = ((inTok + cacheRead * 0.1 + cacheWrite * 1.25) * PRICE_IN + outTok * PRICE_OUT) / 1e6;
+  onCost?.(cost);
   db.prepare('INSERT INTO ai_usage (input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?)').run(
     inTok + cacheRead + cacheWrite,
     outTok,
@@ -200,7 +205,7 @@ export async function analyzeFood({ text, image, answers = [], usuals = [] }) {
 }
 
 /** Which database entry, if any, is each food? See server/usda.js for the list's shape. One low-effort call. */
-export async function pickReferences(list) {
+export async function pickReferences(list, { onCost } = {}) {
   const n = (v) => (v == null ? '?' : Math.round(v * 10) / 10);
   const per100 = (x) => `${n(x.calories)} kcal, P ${n(x.protein)}, C ${n(x.carbs)}, F ${n(x.fat)}`;
   const text = list.map((f) => [
@@ -208,7 +213,7 @@ export async function pickReferences(list) {
     ...f.candidates.map((c, i) => `  ${i + 1}. ${c.name} | ${per100(c)}`),
   ].join('\n')).join('\n\n');
   const { picks } = await askModel({
-    system: PICK_SYSTEM, messages: [{ role: 'user', content: text }], schema: ReferencePicks, maxTokens: 4000,
+    system: PICK_SYSTEM, messages: [{ role: 'user', content: text }], schema: ReferencePicks, maxTokens: 4000, onCost,
   });
   return picks.map((p) => ({ item: Math.round(p.item), choice: Math.round(p.choice) }));
 }

@@ -15,6 +15,7 @@ import {
   mealChipsHtml, wireMealChips, readMeal, busyButton, foodFieldsHtml, wireFoodForm,
 } from './food/common.js';
 import { openReviewSheet } from './food/review.js';
+import { openManualSheet } from './food/manual.js';
 import { favChipsHtml, openSaveFavoriteSheet, openManageSheet } from './food/favorites.js';
 import { mountFastCard } from './food/fasting.js';
 
@@ -166,7 +167,7 @@ function onClick(e) {
     case 'gallery': if (!state.analysing) $(`[data-file="${el.dataset.act}"]`, ui.root).click(); break;
     case 'photo-remove': state.draftImage = null; syncQuick(); break;
     case 'barcode': openBarcodeSheet(); break;
-    case 'manual': openManualSheet(); break;
+    case 'manual': addManually(); break;
     case 'relog': relog(Number(el.dataset.idx), el); break;
     case 'fav-log': logFavorite(Number(el.dataset.id), el); break;
     case 'fav-meal': starMeal(el.dataset.meal); break;
@@ -1071,6 +1072,22 @@ function manage(tab) {
   openManageSheet({ tab, changed: () => refresh() });
 }
 
+function addManually() {
+  openManualSheet({
+    save: saveItems,
+    done: afterSave,
+    usuals: () => manage('mem'),
+    // Nothing in the search fitted: the words go into the quick box and are analysed like anything typed there.
+    estimate: (words) => {
+      if (!alive()) return;
+      state.draftText = words;
+      $('[data-text]', ui.root).value = words;
+      syncQuick();
+      analyse();
+    },
+  });
+}
+
 /* ---------- Barcode ---------- */
 
 function openBarcodeSheet() {
@@ -1293,38 +1310,9 @@ function openProductSheet(p) {
   };
 }
 
-/* ---------- Manual add and edit ---------- */
+/* ---------- Edit (adding by hand is in food/manual.js) ---------- */
 
-function openManualSheet() {
-  let saving = false;
-  const sheet = openSheet(`
-    <div class="food-sheet-head">
-      <h2 class="food-sheet-title grow">Add manually</h2>
-      <button class="btn btn-ghost food-recent-more" type="button" data-usuals>Your usuals${ICON.next}</button>
-    </div>
-    ${foodFieldsHtml()}
-    <div class="food-sheet-group"><span class="subtitle">Meal</span>${mealChipsHtml(defaultMeal())}</div>
-    <button class="btn btn-primary btn-block" type="button" data-save>Log it</button>
-    <p class="small muted">Your numbers are remembered, so the AI uses them next time.</p>`);
-  wireMealChips(sheet);
-  const form = wireFoodForm(sheet);
-  $('[data-usuals]', sheet).onclick = () => manage('mem');
-  const saveBtn = $('[data-save]', sheet);
-  saveBtn.onclick = async () => {
-    if (saving) return;
-    const fields = form.read();
-    if (!fields) return;
-    saving = true;
-    busyButton(saveBtn, 'Saving...');
-    const item = toItem({ ...fields, fiber: null, sugar: null, health_score: null, health_note: null });
-    const res = await saveItems([item], readMeal(sheet), 'manual');
-    saving = false;
-    if (!res) { saveBtn.disabled = false; saveBtn.textContent = 'Log it'; return; }
-    afterSave(sheet, `Logged ${item.name} · ${kcal(item.calories)} kcal`);
-  };
-}
-
-const SOURCE_LABEL = { ai: 'Estimated by AI', barcode: 'From barcode', manual: 'Added manually', relog: 'Logged again' };
+const SOURCE_LABEL = { ai: 'Estimated by AI', barcode: 'From barcode', manual: 'Added manually', relog: 'Logged again', database: 'From the USDA list' };
 
 function openEditSheet(entry) {
   let busy = false;

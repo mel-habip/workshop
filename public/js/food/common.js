@@ -132,7 +132,7 @@ export function foodFieldsHtml(v = {}) {
       <div class="field grow"><span>Amount</span>
         <div class="food-amount-in">
           <button class="btn btn-icon" type="button" data-amt="-1" aria-label="Less">${ICON.minus}</button>
-          <input class="input" data-f="quantity" type="text" maxlength="60" placeholder="e.g. 1 wrap, 200 g" aria-label="Amount" value="${esc(v.quantity ?? '')}">
+          <input class="input" data-f="quantity" type="text" maxlength="100" placeholder="e.g. 1 wrap, 200 g" aria-label="Amount" value="${esc(v.quantity ?? '')}">
           <button class="btn btn-icon" type="button" data-amt="1" aria-label="More">${ICON.plus}</button>
         </div>
       </div>
