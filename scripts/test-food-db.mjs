@@ -9,7 +9,7 @@ import { gunzipSync } from 'node:zlib';
 import { checkNumbers } from '../public/js/food/check.js';
 import { buildIndex, checkAgainstReference, fromReference, parseData, DATA_FILE } from '../server/usda.js';
 import { buildSearch } from '../server/food-search.js';
-import { parseAmount } from '../public/js/food/amount.js';
+import { formatAmount, parseAmount, stepAmount } from '../public/js/food/amount.js';
 
 let n = 0;
 const check = async (name, fn) => { await fn(); n++; console.log(`ok  ${name}`); };
@@ -126,6 +126,15 @@ await check('search forgives typos, half-typed words and other names', () => {
   assert.deepEqual(names(''), []);
   assert.equal(lookUp('banana qqqq').partial, true);
   assert.equal(lookUp('banana').partial, false);
+  assert.match(names('diet coke')[0], /^Soft drink, cola, diet/);
+  assert.ok(!names('coke').some((x) => /^Cake/.test(x)));
+  assert.equal(names('200g chicken breast')[0], names('chicken breast')[0]);
+  assert.equal(names('1 cup rice')[0], names('rice')[0]);
+  assert.match(names('milk 2%')[0], /2%/);
+});
+
+await check('a size named inside a portion survives the + button', () => {
+  assert.equal(formatAmount(stepAmount(parseAmount('1 6 oz container (170 g)'), 1)), '2 6 oz containers (340 g)');
 });
 
 await check('every portion reads back as its own weight', () => {

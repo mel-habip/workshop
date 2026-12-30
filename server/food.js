@@ -97,7 +97,7 @@ const MEM_COLS = 'id, key, name, quantity, calories, protein, carbs, fat, fiber,
  * "2 scoops" vs a remembered "1 scoop" -> scaled here, so the result never drifts, and "1 block" weighs what
  * Mel's block weighs (unless `said`, Mel's own words, gives the weight); otherwise the AI's own scaling stands.
  */
-function applyUsuals(items, usuals, said) {
+function applyUsuals(items, usuals, said, notApplied = new Set()) {
   const byId = new Map(usuals.map((u) => [u.id, u]));
   const byKey = new Map(usuals.map((u) => [u.key, u]));
   return items.map((it) => {
@@ -118,6 +118,8 @@ function applyUsuals(items, usuals, said) {
       Object.assign(out, scaleNutrients(mem, factor));
       if (mem.health_score != null) out.health_score = mem.health_score;
       if (mem.health_note) out.health_note = mem.health_note;
+    } else {
+      notApplied.add(out); // the amounts cannot be compared, so these are still the estimate's numbers
     }
     return out;
   });
@@ -133,8 +135,11 @@ export async function groundEstimates(items, { said = '', onCost } = {}) {
   if (!open.length) return out;
   const find = db.prepare(`SELECT ${MEM_COLS} FROM food_memory WHERE key = ?`);
   const usuals = open.map(({ it }) => find.get(foodKey(it.name))).filter(Boolean).map((row) => ({ ...row }));
-  const known = applyUsuals(open.map(({ it }) => ({ ...it, usual: 0 })), usuals, said);
-  const checked = await checkAgainstReference(known, (list) => pickReferences(list, { onCost }));
+  const notApplied = new Set();
+  const known = applyUsuals(open.map(({ it }) => ({ ...it, usual: 0 })), usuals, said, notApplied);
+  // Pip did not necessarily see Mel's numbers, so an estimate they could not replace is still checked.
+  const checked = await checkAgainstReference(known.map((it) => (notApplied.has(it) ? { ...it, usual: false } : it)),
+    (list) => pickReferences(list, { onCost }));
   open.forEach(({ i }, n) => {
     const { stated, ...item } = checked[n];
     out[i] = item;

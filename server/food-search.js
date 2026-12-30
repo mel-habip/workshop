@@ -8,7 +8,7 @@ const OTHER_NAMES = {
   aubergine: ['eggplant'], capsicum: ['pepper'], garbanzo: ['chickpea'], chickpea: ['garbanzo'], coriander: ['cilantro'],
   rocket: ['arugula'], porridge: ['oatmeal'], oat: ['oatmeal'], oatmeal: ['oat'], ketchup: ['catsup'], catsup: ['ketchup'],
   soda: ['cola', 'carbonated'], pop: ['carbonated'], biscuit: ['cookie'], crisp: ['chip'], filet: ['fillet'], spud: ['potato'],
-  mayo: ['mayonnaise'], sweetcorn: ['corn'], maize: ['corn'], beetroot: ['beet'], gammon: ['ham'], wholemeal: ['whole'],
+  mayo: ['mayonnaise'], coke: ['cola'], sweetcorn: ['corn'], maize: ['corn'], beetroot: ['beet'], gammon: ['ham'], wholemeal: ['whole'],
 };
 
 // Words that only say how a food was prepared or which kind of the same food it is. Any other extra word in a name
@@ -21,7 +21,9 @@ const HOW = new Set(words(`raw cooked boiled fried baked roasted grilled steamed
 // Headings the older list files foods under: "Fish, salmon, ...", "Nuts, almonds".
 const HEADINGS = new Set(words('fish nuts seeds beverages cereals spices snacks sweets candies'));
 // Whole searches that the list words differently.
-const PHRASES = [[/^\s*(soda|pop|fizzy drink)\s*$/i, 'soft drink']];
+const PHRASES = [[/^\s*(soda|pop|fizzy drink)\s*$/i, 'soft drink'], [/^\s*(diet (coke|cola)|coke zero)\s*$/i, 'soft drink cola diet'], [/^\s*(coke|cola)\s*$/i, 'soft drink cola']];
+// An amount typed along with the food ("200g chicken", "1 cup rice"): it says how much, not what. "2%" stays.
+export const AMOUNT = /(^|\s)\d+(?:[.,]\d+)?(?:\s*(?:g|gr|grams?|kg|ml|l|oz|lbs?|cups?|tbsp|tsp|slices?|pieces?|x))?(?=\s|$)/gi;
 
 /** Edits (insert, delete, change, swap) to turn a into b, stopping once it passes `max`. */
 function distance(a, b, max) {
@@ -70,7 +72,7 @@ export function buildSearch(foods) {
     for (const other of OTHER_NAMES[word] || []) add(other, 0.95);
     // Half-typed: the likelier word is the one more foods have ("chick" is more often chicken than chickadee).
     if (word.length >= 2) for (const w of vocabulary) if (w.startsWith(word)) add(w, 0.7 + 0.15 * Math.min(1, posts.get(w).length / 200));
-    if (!out.size && word.length >= 4) {
+    if (!out.size && word.length >= 5) { // shorter words are too close to too much ("coke", "cake")
       const max = word.length >= 7 ? 2 : 1;
       for (const w of vocabulary) {
         const d = distance(word, w, max);
@@ -81,7 +83,8 @@ export function buildSearch(foods) {
   }
 
   return function find(query, limit = 25) {
-    const typed = [...new Set(words(PHRASES.reduce((q, [from, to]) => q.replace(from, to), String(query || ''))))];
+    const plain = String(query || '').replace(AMOUNT, ' ');
+    const typed = [...new Set(words(PHRASES.reduce((q, [from, to]) => q.replace(from, to), plain)))];
     if (!typed.length) return { foods: [], partial: false };
     const hits = new Map(); // food index -> per typed word [sureness, word of the food it matched]
     typed.forEach((word, n) => {
@@ -110,6 +113,7 @@ export function buildSearch(foods) {
       for (const w of list) if (!found.has(w) && !HEADINGS.has(w)) score -= HOW.has(w) ? 0.015 : 0.11;
       if (/, (NFS|NS as to (fat|fat type|type|cooking method))$/.test(food.name)) score += 0.12; // the everyday version
       if (/roasted|baked|grilled/.test(food.name)) score += 0.02;
+      if (list.includes('fried') && !found.has('fried')) score -= 0.03;
       if (food.survey) score += 0.08;
       if (food.portions?.length) score += 0.04;
       if (found.has('raw') || list.includes('raw')) score += 0.03;

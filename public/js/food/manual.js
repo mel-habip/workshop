@@ -27,10 +27,13 @@ function logName(name) {
   return short.charAt(0).toUpperCase() + short.slice(1);
 }
 
-/** The sizes a listed food can be logged in: the ones USDA names, then plain 100 g. */
-function sizesOf(food) {
+/** The sizes a listed food can be logged in: a weight Mel typed with the search, the ones USDA names, plain 100 g. */
+function sizesOf(food, typed) {
+  const g = Number(/(\d+(?:[.,]\d+)?)\s*(?:g|gr|grams?)\b/i.exec(typed)?.[1].replace(',', '.'));
+  const asked = g > 0 && g <= 3000 && g !== 100 ? [{ chip: `${g} g`, quantity: `${g} g`, g }] : [];
   const named = food.portions.map((p) => ({ chip: `${p.label} · ${Math.round(p.grams)} g`, quantity: `${p.label} (${Math.round(p.grams)} g)`, g: p.grams }));
-  return [...named, { chip: '100 g', quantity: '100 g', g: 100 }];
+  const hundred = { chip: '100 g', quantity: '100 g', g: 100 };
+  return g === 100 ? [hundred, ...named] : [...asked, ...named, hundred];
 }
 
 /** A listed food in one size, shaped like any other food. */
@@ -154,7 +157,7 @@ export function openManualSheet(ctx) {
       picked = { item: toItem(found.mine[i]), mine: true, sizes: [] };
     } else {
       const food = found.foods[i];
-      const sizes = sizesOf(food);
+      const sizes = sizesOf(food, searched);
       picked = { item: atSize(food, sizes[0]), mine: false, food, sizes, size: 0 };
     }
     search.blur();
