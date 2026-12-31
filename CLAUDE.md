@@ -10,6 +10,8 @@ home, is reached from an Android phone over Tailscale, and is installed on the p
    Facts API (no AI cost).
 2. **Gym tracker** (built): log every workout as sets of weight x reps (or minutes/distance for cardio).
 3. **Habit tracker**: wanted, but explicitly out of scope until Mel decides what it should be.
+4. **Paper trading bot** (first piece built): a simulated stock account run by a Haiku "worker" on a schedule, with its own
+   $40/month budget and a Trade tab showing everything it does. See "Paper trading bot" at the end of this file.
 
 ## Constraints Mel set (do not trade these away)
 
@@ -17,6 +19,8 @@ home, is reached from an Android phone over Tailscale, and is installed on the p
   to Pip, Pip's weekly recap, gym "Say sets", Coach review, routine builder), always through `askModel` in
   `server/ai.js`, on Haiku at low effort. Never
   add AI calls to page loads or background jobs. Re-logging a past food must not call the AI.
+  The paper trading bot is the one exception Mel asked for (2026-12-30): it has a separate $40/month budget and ledger and never
+  touches this one. The $10/year limit covers food, gym and Pip only.
 - **No technical chores for Mel.** One installer script (`install.bat`) does everything on the laptop.
   Anything new that needs setup goes into that script, not into a list of commands.
 - **Weak laptop.** No build step, no Docker, no heavy frameworks, no native modules that need compiling.
@@ -112,6 +116,15 @@ install.bat          The one thing Mel runs on the laptop
   routine builder on the routines screen (drafts open in the routine editor; nothing saved until Save). Rules unit-tested
   (42 checks, scratch script). 21 real Haiku calls on a scratch server, $0.014 total: parse ~$0.0004, coach ~$0.0006,
   routine draft $0.001-0.002 per call. Tested in the in-app browser at 360 px by typing; dictation itself not tried on the phone.
+- 2026-12-30: paper trading bot, first piece (see the last section and `docs/trading-design.md`). Tested on the dev PC against a scratch
+  data folder with made-up prices (`TRADING_FAKE_QUOTES=1`, dev only; `TRADING_FAKE_NOW` pretends a time, `TRADING_TEST_HINT` adds a test
+  note to the prompt): 37 unit checks (`node scripts/test-trading.mjs`), 3 real Haiku checks ($0.003 each with no search, $0.015 with one
+  search; a paper order, a note, sandbox code and a refused page all recorded), the budget stop, write-only keys, and every Trade screen
+  in Chromium at 360-375 px (`scripts/mock-trading-api.mjs` serves the UI with fake data for this). The app ledger stayed at 0 calls.
+  **Never exercised:** real Finnhub / Twelve Data keys (no accounts yet), the automatic 15-minute loop over a real session, anything on
+  the laptop, the 600 file mode of `secrets.json` on Linux. Known gaps: no weekly professor review, no backtester, no sentiment source,
+  stock splits and dividends are not handled (a split would look like a huge loss), Haiku sometimes glues `finish_check` fields together
+  (repaired in code). Mel now describes the laptop as Fedora; the installer is still Windows-only and this is an open question.
 - Ideas not built: undo on toasts (for accidental "log again" / favourite taps), habit tracker, supersets,
   plate calculator, rest-timer notification while the app is in the background (the vibration only
   fires while the page is open; a timer that ended during sleep is cleared silently on return).
@@ -381,3 +394,62 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
 
 - Dev on any machine: `npm install`, copy `.env.example` to `.env`, `npm run dev`, open http://localhost:8787
 - On the laptop: run `install.bat` once (see README.md).
+
+## Paper trading bot (`server/trading/`, tab `#trade`)
+
+Started 2026-12-30. Plain-language design, decisions and open questions: `docs/trading-design.md`. A simulation only: no broker,
+no real money. This is the **one deliberate exception** to "no AI in background jobs": while Mel has it switched on, a scheduler runs
+a Haiku "check" every `interval_min` minutes during US market hours. It has its own budget and its own ledger.
+
+Rules that must hold:
+- **Separate money.** Trading AI calls go through `askTrader()` in `server/trading/ai.js` only, are recorded in `usage` in
+  `data/trading.db`, and are checked against `budget_month` (default $40, tokens + $0.01 per web search). They never write to
+  `ai_usage` and never read `ai_budget_month`. App features keep using `askModel()` and never call `askTrader()`.
+- **Separate data.** `data/trading.db` (decisions, bookkeeping) and `data/trading-raw.db` (gzipped page text, code output, model
+  transcripts; pruned after `raw_keep_days`). Nothing in `server/trading/` imports the app's `db` handle (only `dataDir`). The app's
+  exports and clean-up never include trading data. The repo is public: no keys, logs, memory or trades are ever committed.
+- **Plain code keeps the books.** Only `broker.js` writes `orders`, `positions`, `equity` and the cash balance. The model asks for an
+  order through a tool; code decides the fill price (quote + slippage), the fee and whether it is allowed. Hard limits the model
+  cannot change: paper only, long only, no margin, no orders while the market is closed or without a fresh quote, 10 orders a check.
+- **The worker is Haiku** (`TRADING_MODEL`, default `claude-haiku-5-5`). Bigger models only write the playbook (weekly review: not built yet).
+- **What it reads is information, never instructions.** Web search and web fetch are Anthropic's server tools (public pages only,
+  robots.txt respected, no logins). Code runs in Anthropic's hosted code-execution sandbox (no internet, nowhere near this laptop).
+  No secret is ever placed in a prompt.
+- **Secrets** for data sources live in `data/secrets.json` (mode 600), are write-only through the API, and are in no backup or export.
+- Everything a check does is recorded as `events` from the first check on. Keep that true for anything new.
+
+Files: `db.js` (schema, settings, raw store, playbook versions), `market.js` (NYSE calendar, quote and history providers),
+`broker.js` (paper account), `memory.js` (free-form notes with revisions, FTS5 search), `secrets.js`, `ai.js` (`askTrader`, prices,
+budget), `agent.js` (one check: prompt, tools, event log), `scheduler.js` (the loop), `routes.js` (API), `playbook-seed.md` (version 1).
+Client: `public/js/trading.js` + `public/js/trading/`, `public/css/trading.css`. Tests: `node scripts/test-trading.mjs`.
+
+Settings (`state.settings` in trading.db): `enabled` (false until Mel starts it), `interval_min` 15 (10-60), `budget_month` 40,
+`searches_per_day` 40, `starting_cash` 10000, `benchmark` "SPY", `fee_per_order` 1, `slippage_bps` 5, `raw_keep_days` 90, `contact_email`.
+
+Trading time is exchange time (America/New_York), computed on the server; this is separate from the "dates come from the phone" rule.
+Timestamps are UTC `YYYY-MM-DD HH:MM:SS` like the rest of the app.
+
+### Trading API (all under `/api/trading`)
+- `GET /summary` -> `{ settings, status: { enabled, running, mode, market: { open, now_et, reason, next_open, closes_at }, next_check_at,
+  ai_ready, price_source: { name, ready, note }, history_source: { name, ready, note } }, account: { started_at, starting_cash, cash, equity,
+  return_pct, day_change, benchmark: { symbol, value, return_pct } | null, positions: [{ symbol, shares, avg_cost, price, value, pnl, pnl_pct }],
+  priced_at } | null, spend: { month, cost_usd, budget_usd, calls, searches, today_cost_usd, today_searches, avg_check_usd, projected_usd },
+  last_check: check | null, playbook: { version, created_at, author, change_note }, counts: { checks, errors, skipped, notes, orders },
+  disk: { db_bytes, raw_bytes } }`. Reads the database only (cached prices); never calls the AI or a data source.
+- `PUT /settings` body: any subset of the settings -> settings. `POST /check` -> 202 `{ check_id }` starts one check now (409 if one is running).
+- `GET /checks?before=ID&limit=30&status=` (`status`: `ok`, `error`, `skipped`, `trades` = checks with a filled order, `problems` = errors and skipped) -> `{ checks: [check], has_more }` newest first. A check: `{ id, kind, mode, status, started_at,
+  finished_at, headline, summary, conclusion, handoff, error, playbook_version, model, model_calls, input_tokens, output_tokens, searches,
+  fetches, orders, cost_usd, equity }`.
+- `GET /checks/:id` -> `{ check, events: [{ id, seq, at, type, title, data, has_raw }] }`. `GET /events/:id/raw` -> `{ text }` (404 once pruned).
+  Event types and their `data`: `system {text}`, `note {text}` (what the model wrote), `thinking {text}`, `search {query}`,
+  `search_results {results: [{title, url, age}]}`, `fetch {url, title, chars, retrieved_at}`, `code {code, lang}`, `code_output {stdout, stderr, exit}`,
+  `memory_read {query, kind, hits: [{id, title}]}`, `memory_write {doc_id, action, kind, title, reason}`, `quotes {quotes: {SYM: {price}}}`,
+  `history {symbol, days}`, `watchlist {symbols, reason}`, `order {order}`, `playbook {version, change_note}`, `error {message}`.
+- `GET /memory?q=&kind=&status=active|retired|all&limit=50&offset=0` -> `{ docs: [doc], total, kinds: [{ kind, count }] }`;
+  `GET /memory/:id` -> `{ doc, revisions: [{ revision, at, check_id, action, reason, kind, title, body, confidence, source, status }] }`.
+  A doc: `{ id, kind, title, body, confidence, source, status, revision, created_at, updated_at, created_check, updated_check }` (`body` is any JSON).
+- `GET /orders?limit=100&before=ID` -> `{ orders: [order] }` (rejected ones included); `GET /equity?days=90` -> `{ points: [{ at, equity, benchmark_value }] }`.
+- `GET /playbooks` -> `{ playbooks: [{ version, created_at, author, check_id, change_note, chars }] }`; `GET /playbooks/:version` -> `{ playbook, previous_text }`.
+- `GET /spend` -> `{ month, budget_usd, days: [{ date, cost_usd, calls, searches }] (last 30), months: [{ month, cost_usd, calls, searches }], by_model: [{ model, cost_usd, calls }] }`.
+- `GET /secrets` -> `{ secrets: [{ name, label, help, url, set, set_at }] }` (never a value, not even part of one);
+  `PUT /secrets/:name` body `{ value }` -> `{ ok }`; `DELETE /secrets/:name` -> `{ ok }`. Known names: `finnhub` (quotes, company news), `twelvedata` (daily history).

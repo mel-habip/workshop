@@ -6,6 +6,8 @@ A private app that runs on your own laptop and that you use from your phone.
 - **Gym tracker**: log every workout as sets of weight x reps (or minutes/distance for cardio).
 - **Pip**: a chat assistant that knows your food and workouts, answers questions about them and logs things for you.
 - **Trophies**: badges, levels and small celebrations.
+- **Paper trading bot** (Trade tab): a simulated stock account, no real money. It is off until you switch it on, and has its own
+  monthly AI budget (default $40) that is separate from the rest of the app. See `docs/trading-design.md`.
 - **Habit tracker**: planned, not built yet.
 
 Setting it up for the first time? Follow **LAUNCH.md**, a step-by-step checklist.

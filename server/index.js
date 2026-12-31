@@ -10,6 +10,8 @@ import { registerGymRoutes } from './gym.js';
 import { registerFunRoutes } from './fun.js';
 import { registerAdminRoutes, startBackups } from './admin.js';
 import { registerAssistantRoutes } from './assistant.js';
+import { registerTradingRoutes } from './trading/routes.js';
+import { startTrading } from './trading/scheduler.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const MAX_BODY = 10 * 1024 * 1024;
@@ -107,6 +109,7 @@ registerGymRoutes(route, { HttpError, bad, notFound, reqDate, reqId, num, optNum
 registerFunRoutes(route, { bad, reqDate, obj });
 registerAdminRoutes(route, { HttpError, bad, reqDate, obj });
 registerAssistantRoutes(route, { HttpError, bad, notFound, reqDate, reqId, obj });
+registerTradingRoutes(route, { HttpError, bad, notFound, reqId, obj });
 
 function send(res, status, data) {
   const body = JSON.stringify(data);
@@ -233,3 +236,4 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT) || 8787;
 server.listen(PORT, HOST, () => console.log(`Mel's Workshop running at http://${HOST}:${PORT}`));
 startBackups();
+startTrading();

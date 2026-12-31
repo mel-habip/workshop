@@ -1,0 +1,192 @@
+// Overview: is it running, how is the paper account doing, what happened last. Refreshes every 30 s while on screen.
+import { api, esc, $, toast, attempt, confirmSheet } from '../core.js';
+import { load, parseTs, when, money, cost, pct, tone, count, shares, bytes, dot, headlineOf, statBox } from './common.js';
+import { equityChart } from './chart.js';
+import { openBotSettings } from './botsettings.js';
+
+const CONFIRM_KEY = 'trade.confirmed';
+let timer = null;
+
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  window.removeEventListener('hashchange', stop);
+}
+
+export async function render(body) {
+  stop();
+  let busy = false;
+  let points = [];
+
+  async function refresh({ quiet = false } = {}) {
+    if (busy) return;
+    busy = true;
+    try {
+      let s;
+      if (quiet) {
+        try { s = await api('GET', '/api/trading/summary'); } catch { return; } // keep the last good screen
+      } else {
+        s = await load(body, '/api/trading/summary', () => render(body));
+      }
+      if (!s) return;
+      try { points = (await api('GET', '/api/trading/equity?days=90')).points; } catch { /* keep the old chart */ }
+      if (body.isConnected) paint(s);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function paint(s) {
+    const st = s.status;
+    const overBudget = s.spend.budget_usd <= s.spend.cost_usd;
+    const on = Boolean(st.enabled);
+    body.innerHTML = `
+      <div class="row between t-head">
+        <h1 class="title">Paper trading <span class="t-tag">no real money</span></h1>
+        <button class="btn btn-icon" id="t-gear" aria-label="Bot settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+        </button>
+      </div>
+      ${statusCard(s, on, overBudget)}
+      ${accountCard(s, points)}
+      ${lastCard(s.last_check)}
+      ${spendCard(s.spend)}
+      <div class="stats t-stats">
+        ${statBox(`v${s.playbook?.version ?? '-'}`, 'playbook', '#trade/playbook')}
+        ${statBox(s.counts.checks, 'checks', '#trade/feed')}
+        ${statBox(s.counts.notes, 'memory notes', '#trade/memory')}
+        ${statBox(s.counts.orders, 'paper orders', '#trade/trades')}
+        ${statBox(s.counts.errors, `errors, ${s.counts.skipped} skipped`, '#trade/feed')}
+        ${statBox(bytes((s.disk.db_bytes ?? 0) + (s.disk.raw_bytes ?? 0)), 'disk used')}
+      </div>`;
+
+    $('#t-gear', body).onclick = () => openBotSettings(s.settings, () => refresh());
+
+    $('#t-switch', body).onclick = () => attempt(async () => {
+      if (!on && !localStorage.getItem(CONFIRM_KEY)) {
+        const ok = await confirmSheet(
+          `Turn the bot on? This is a simulation with no real money. It will call the AI every ${s.settings.interval_min} minutes while the US stock market is open, and spending is capped at ${money(s.spend.budget_usd)} a month.`,
+          { confirmLabel: 'Turn on', danger: false });
+        if (!ok) return;
+        localStorage.setItem(CONFIRM_KEY, '1');
+      }
+      await api('PUT', '/api/trading/settings', { enabled: !on });
+      toast(on ? 'Bot paused' : 'Bot turned on');
+      await refresh();
+    });
+
+    $('#t-check', body).onclick = (e) => attempt(async () => {
+      e.target.disabled = true;
+      try {
+        await api('POST', '/api/trading/check');
+        toast(st.market.open ? 'Check started' : 'Market is closed: research only');
+      } finally {
+        await refresh();
+      }
+    });
+  }
+
+  await refresh();
+  if (!body.isConnected) return;
+  stop();
+  timer = setInterval(() => {
+    if (!body.isConnected) stop();
+    else if (!document.hidden) refresh({ quiet: true });
+  }, 30000);
+  window.addEventListener('hashchange', stop);
+}
+
+function statusLine(s, overBudget) {
+  const st = s.status;
+  if (st.running) return 'Checking now...';
+  if (overBudget) return `Paused: this month's ${money(s.spend.budget_usd, s.spend.budget_usd % 1 ? 2 : 0)} is used up.`;
+  if (!st.ai_ready) return 'The server has no AI key, so it cannot run checks.';
+  if (!st.enabled) return 'Nothing runs and nothing is spent until you turn it on.';
+  if (st.price_source && !st.price_source.ready) return 'Research only: add a price source under Sources to let it trade.';
+  if (st.market.open) {
+    const next = parseTs(st.next_check_at);
+    if (!next) return 'Market is open. Next check soon.';
+    const min = Math.ceil((next - Date.now()) / 60000);
+    return `Market is open. ${min <= 0 ? 'Next check any moment.' : `Next check in ${min} min.`}`;
+  }
+  const open = parseTs(st.market.next_open);
+  const opens = open
+    ? `${open.toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: '2-digit' })} New York time`
+    : st.market.next_open;
+  return `Market is closed${st.market.reason ? ` (${st.market.reason})` : ''}.${opens ? ` Opens ${opens}.` : ''}`;
+}
+
+function statusCard(s, on, overBudget) {
+  const running = on && !overBudget;
+  return `
+    <section class="card stack t-status">
+      <button class="t-switch${running ? ' on' : ''}" id="t-switch" role="switch" aria-checked="${on}">
+        <span class="t-knob" aria-hidden="true"></span>
+        <b>${running ? 'Bot is running' : 'Bot is paused'}</b>
+      </button>
+      <div class="row">
+        <p class="grow small muted" id="t-line">${esc(statusLine(s, overBudget))}</p>
+        <button class="btn" id="t-check" ${s.status.running || !s.status.ai_ready || overBudget ? 'disabled' : ''}>Check now</button>
+      </div>
+      ${!s.status.market.open && !s.status.running ? '<p class="small muted">A check while the market is closed is research only: no orders.</p>' : ''}
+    </section>`;
+}
+
+function accountCard(s, points) {
+  const a = s.account;
+  if (!a) {
+    return `<section class="card stack"><h2 class="subtitle">Paper account</h2>
+      <p class="muted small">Starts with the first check, with ${esc(money(s.settings.starting_cash, 0))} of paper money.</p></section>`;
+  }
+  const b = a.benchmark;
+  const days = new Set(points.map((p) => String(p.at).slice(0, 10))).size;
+  let verdict = 'Too early to tell';
+  let cls = 'muted';
+  if (b && days >= 5) {
+    const diff = a.return_pct - b.return_pct;
+    if (Math.abs(diff) < 0.05) verdict = 'Level with the index fund';
+    else {
+      verdict = `${diff > 0 ? 'Ahead of' : 'Behind'} the index fund by ${Math.abs(diff).toFixed(1)}%`;
+      cls = tone(diff);
+    }
+  }
+  return `
+    <section class="card stack">
+      <div class="t-duo">
+        <div><span class="muted small">Bot (paper money)</span><b class="num">${esc(money(a.equity))}</b><span class="num ${tone(a.return_pct)}">${esc(pct(a.return_pct))}</span></div>
+        <div><span class="muted small">Index fund (${esc(b?.symbol ?? s.settings.benchmark)})</span><b class="num">${esc(b ? money(b.value) : '-')}</b><span class="num ${tone(b?.return_pct)}">${esc(b ? pct(b.return_pct) : 'no prices yet')}</span></div>
+      </div>
+      <p class="t-verdict ${cls}">${esc(verdict)}</p>
+      ${equityChart(points)}
+      <table class="t-table num">
+        <thead><tr><th>Holding</th><th>Shares</th><th>Value</th><th>Gain/loss</th></tr></thead>
+        <tbody>
+          ${a.positions.map((p) => `<tr><td><a href="#trade/trades">${esc(p.symbol)}</a></td><td>${esc(shares(p.shares))}</td><td>${esc(money(p.value))}</td><td class="${tone(p.pnl_pct)}">${esc(pct(p.pnl_pct, 1))}</td></tr>`).join('')}
+          <tr><td>Cash</td><td></td><td>${esc(money(a.cash))}</td><td></td></tr>
+        </tbody>
+      </table>
+      ${a.priced_at ? `<p class="muted small">Prices from ${esc(when(a.priced_at))}</p>` : ''}
+    </section>`;
+}
+
+function lastCard(c) {
+  if (!c) return '<section class="card"><p class="muted small">No checks yet. Turn the bot on or tap Check now.</p></section>';
+  return `
+    <a class="card stack t-tight" href="#trade/check/${esc(c.id)}">
+      <div class="row between"><h2 class="subtitle">Latest check</h2><span class="muted small">${esc(when(c.started_at))}, ${esc(cost(c.cost_usd))} &#8250;</span></div>
+      <p class="row t-top">${dot(c.status)}<span class="grow">${esc(headlineOf(c))}</span></p>
+      ${c.error ? `<p class="small ${c.status === 'error' ? 't-down' : 't-warn'}">${esc(c.error)}</p>` : ''}
+    </a>
+    ${c.handoff ? `<section class="card stack t-tight"><h2 class="subtitle">What it plans next</h2><p class="small t-wrap">${esc(c.handoff)}</p></section>` : ''}`;
+}
+
+function spendCard(m) {
+  const p = m.budget_usd > 0 ? Math.min(100, (m.cost_usd / m.budget_usd) * 100) : 100;
+  const color = p >= 100 ? 'var(--danger)' : p >= 75 ? 'var(--warn)' : 'var(--accent)';
+  return `
+    <a class="card stack t-tight" href="#trade/spend">
+      <div class="row between"><span>This month: <b class="num">${esc(cost(m.cost_usd))}</b> of ${esc(money(m.budget_usd))}</span><span class="muted">&#8250;</span></div>
+      <div class="bar" style="--pct:${p};--bar-color:${color}"><i></i></div>
+      <p class="muted small">${esc(count(m.today_searches, 'web search', 'web searches'))} today. On track for about ${esc(money(m.projected_usd))} this month.</p>
+    </a>`;
+}
