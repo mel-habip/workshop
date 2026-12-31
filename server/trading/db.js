@@ -26,8 +26,8 @@ tdb.exec(`
   -- One row per check (a run of the worker model), including skipped and failed ones.
   CREATE TABLE IF NOT EXISTS checks (
     id               INTEGER PRIMARY KEY,
-    kind             TEXT NOT NULL DEFAULT 'auto',     -- auto | manual
-    mode             TEXT NOT NULL DEFAULT 'trade',    -- trade | research (no usable prices or market closed: no orders)
+    kind             TEXT NOT NULL DEFAULT 'auto',     -- auto | manual | review (a playbook from the professor)
+    mode             TEXT NOT NULL DEFAULT 'trade',    -- trade | research (neither pot has an open market and a price source: no orders)
     status           TEXT NOT NULL DEFAULT 'running',  -- running | ok | error | skipped
     started_at       TEXT NOT NULL DEFAULT (datetime('now')),
     finished_at      TEXT,
@@ -45,7 +45,8 @@ tdb.exec(`
     fetches          INTEGER NOT NULL DEFAULT 0,
     orders           INTEGER NOT NULL DEFAULT 0,
     cost_usd         REAL NOT NULL DEFAULT 0,
-    equity           REAL
+    equity_usd       REAL,                             -- value of each pot at the end of the check, in its own currency
+    equity_cad       REAL
   );
   CREATE INDEX IF NOT EXISTS checks_started ON checks(started_at);
 
@@ -134,6 +135,7 @@ tdb.exec(`
     id            INTEGER PRIMARY KEY,
     check_id      INTEGER,
     at            TEXT NOT NULL DEFAULT (datetime('now')),
+    book          TEXT NOT NULL DEFAULT 'usd',         -- usd | cad: which pot of paper money
     symbol        TEXT NOT NULL,
     side          TEXT NOT NULL,                        -- buy | sell
     shares        REAL NOT NULL DEFAULT 0,
@@ -153,16 +155,18 @@ tdb.exec(`
 
   CREATE TABLE IF NOT EXISTS positions (
     symbol    TEXT PRIMARY KEY,
+    book      TEXT NOT NULL DEFAULT 'usd',
     shares    REAL NOT NULL,
     avg_cost  REAL NOT NULL,                            -- per share, fees included
     opened_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
-  -- Account value over time against the index fund, one row per check that had prices.
+  -- Each pot's value over time against its index fund, one row per pot per check that had prices.
   CREATE TABLE IF NOT EXISTS equity (
     id              INTEGER PRIMARY KEY,
     at              TEXT NOT NULL DEFAULT (datetime('now')),
     check_id        INTEGER,
+    book            TEXT NOT NULL DEFAULT 'usd',
     equity          REAL NOT NULL,
     cash            REAL NOT NULL,
     benchmark_value REAL
@@ -209,15 +213,17 @@ export const TRADING_DEFAULTS = {
   interval_min: 15,        // minutes between checks while the market is open
   budget_month: 40,        // USD per calendar month (UTC), tokens + web searches
   searches_per_day: 40,    // web searches cost $0.01 each, so this is the main cost dial
-  starting_cash: 10000,    // paper dollars; only used when the account is (re)started
-  benchmark: 'SPY',        // the index fund the results are measured against
-  fee_per_order: 1,        // USD charged on every paper order
+  starting_cash_usd: 5000, // US pot (NYSE, NASDAQ). Only used when the account is first started
+  starting_cash_cad: 5000, // Canadian pot (TSX). The pots are separate: no currency conversion
+  benchmark_usd: 'SPY',    // the index fund each pot is measured against
+  benchmark_cad: 'XIU.TO',
+  fee_per_order: 0,        // charged on every paper order, in the pot's currency (Mel: no broker fees)
   slippage_bps: 5,         // fills are this much worse than the quote (1 bp = 0.01%)
   raw_keep_days: 90,       // full page text / transcripts are dropped after this; summaries and links stay
   contact_email: '',       // sent in the User-Agent to SEC EDGAR, which asks for one
 };
 const LIMITS = {
-  interval_min: [10, 60], budget_month: [0, 500], searches_per_day: [0, 500], starting_cash: [100, 10000000],
+  interval_min: [10, 60], budget_month: [0, 500], searches_per_day: [0, 500], starting_cash_usd: [100, 10000000], starting_cash_cad: [100, 10000000],
   fee_per_order: [0, 50], slippage_bps: [0, 200], raw_keep_days: [7, 3650],
 };
 
@@ -230,9 +236,10 @@ export function saveTradingSettings(patch) {
   for (const [k, v] of Object.entries(patch || {})) {
     if (!(k in TRADING_DEFAULTS)) continue;
     if (k === 'enabled') cur.enabled = Boolean(v);
-    else if (k === 'benchmark') {
-      if (typeof v !== 'string' || !/^[A-Za-z][A-Za-z.\-]{0,9}$/.test(v.trim())) throw new Error('The index fund must be a ticker symbol like SPY.');
-      cur.benchmark = v.trim().toUpperCase();
+    else if (k === 'benchmark_usd' || k === 'benchmark_cad') {
+      const sym = typeof v === 'string' ? v.trim().toUpperCase() : '';
+      if (!/^[A-Z][A-Z.\-]{0,11}$/.test(sym) || sym.endsWith('.TO') !== (k === 'benchmark_cad')) throw new Error(k === 'benchmark_cad' ? 'The Canadian index fund must be a Toronto symbol like XIU.TO.' : 'The US index fund must be a ticker symbol like SPY.');
+      cur[k] = sym;
     } else if (k === 'contact_email') {
       if (typeof v !== 'string' || (v.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()))) throw new Error('That does not look like an email address.');
       cur.contact_email = v.trim().slice(0, 120);

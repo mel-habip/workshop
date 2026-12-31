@@ -25,11 +25,18 @@ export function clock(s) {
   return d ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
 }
 
-export function money(n, digits = 2) {
+export function money(n, digits = 2, unit = '$') {
   if (n === null || n === undefined || !Number.isFinite(Number(n))) return '-';
   const v = Number(n);
-  return `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  return `${v < 0 ? '-' : ''}${unit}${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
+// The paper account is two pots that are never converted or added together.
+export const BOOKS = ['usd', 'cad'];
+export const CUR = { usd: 'US$', cad: 'C$' };
+export const POT = { usd: 'US', cad: 'Canada' };
+export const bookOf = (symbol) => (/\.TO$/i.test(symbol ?? '') ? 'cad' : 'usd');
+export const cash = (n, book, digits = 2) => money(n, digits, CUR[book] ?? '$');
+
 /** AI costs are often fractions of a cent. */
 export function cost(n) {
   const v = Number(n ?? 0);
@@ -95,9 +102,17 @@ export const dot = (status) => `<i class="t-dot ${esc(STATUS_WORD[status] ? stat
 export const headlineOf = (c) => c.headline || (c.status === 'running' ? 'Checking now...'
   : c.status === 'error' ? 'This check failed' : c.status === 'skipped' ? 'Check skipped' : 'No headline');
 
+// A 'review' is the professor handing in a playbook: no steps of its own, so it opens the version it wrote.
+export const isReview = (c) => c.kind === 'review';
+export const checkHref = (c) => (isReview(c) && c.status === 'ok' && c.playbook_version
+  ? `#trade/playbook/${encodeURIComponent(c.playbook_version)}` : `#trade/check/${encodeURIComponent(c.id)}`);
+export const PROFESSOR_TAG = '<span class="t-tag prof">Professor</span>';
+
 /** Author of a playbook version in plain words. */
 export function authorName(author) {
   if (author === 'seed') return 'Starting version';
   if (author === 'worker') return 'Worker (Haiku), during a check';
+  const own = /^professor(?:\s*\((.*)\))?$/i.exec(author ?? '');
+  if (own) return own[1] ? `Professor (${own[1]})` : 'Professor';
   return `Professor (${author})`;
 }

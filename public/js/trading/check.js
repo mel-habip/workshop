@@ -1,13 +1,15 @@
 // One check in full: what it concluded, then every step in order. Web text is only ever escaped or set as textContent.
 import { api, esc, $, $$, attempt } from '../core.js';
-import { load, when, clock, money, cost, shares, count, dot, headlineOf, link, safeUrl, kv, back, empty, STATUS_WORD } from './common.js';
+import { load, when, clock, cost, shares, count, dot, headlineOf, link, safeUrl, kv, back, empty, STATUS_WORD, BOOKS, POT, bookOf, cash, isReview, PROFESSOR_TAG } from './common.js';
 
 const TYPES = {
   system: ['⚙️', 'System'], note: ['📝', 'Wrote'], thinking: ['💭', 'Thinking'], search: ['🔎', 'Searched'],
   search_results: ['📰', 'Results'], fetch: ['📄', 'Read page'], code: ['💻', 'Ran code'], code_output: ['🖨️', 'Code output'],
   memory_read: ['🧠', 'Looked in memory'], memory_write: ['🧠', 'Memory'], quotes: ['💲', 'Prices'], history: ['📈', 'Price history'],
-  watchlist: ['👀', 'Watchlist'], order: ['🧾', 'Paper order'], playbook: ['📘', 'Playbook changed'], error: ['⚠️', 'Error'],
+  signal: ['📡', 'Looked at'], watchlist: ['👀', 'Watchlist'], order: ['🧾', 'Paper order'], playbook: ['📘', 'Playbook changed'], error: ['⚠️', 'Error'],
 };
+
+const SIGNALS = { wiki_views: 'Wikipedia page views', insiders: 'insider trades', short_volume: 'short selling', hacker_news: 'Hacker News', bluesky: 'Bluesky posts' };
 
 const pre = (text) => `<pre class="t-pre">${esc(text)}</pre>`;
 // retrieved_at comes from the web tool; show it as local time when it parses, else as given.
@@ -19,6 +21,19 @@ export async function renderCheck(body, [id]) {
   if (!res || !body.isConnected) return;
   const { check: c, events } = res;
   const block = (title, text) => (text ? `<section class="card stack t-tight"><h2 class="subtitle">${title}</h2>${para(text)}</section>` : '');
+
+  if (isReview(c)) {
+    body.innerHTML = `
+      ${back('#trade/feed', 'Feed')}
+      <section class="card stack t-tight">
+        <div class="row t-top">${dot(c.status)}<b class="grow">${PROFESSOR_TAG} ${esc(headlineOf(c))}</b></div>
+        <p class="muted small">${esc([when(c.started_at), STATUS_WORD[c.status] ?? c.status, c.model].filter(Boolean).join(' · '))}</p>
+        ${c.error ? `<p class="t-down t-wrap">${esc(c.error)}</p>` : ''}
+        ${c.summary ? para(c.summary) : ''}
+        ${c.playbook_version ? `<a class="btn" href="#trade/playbook/${esc(c.playbook_version)}">See playbook version ${esc(c.playbook_version)}</a>` : ''}
+      </section>`;
+    return;
+  }
 
   body.innerHTML = `
     ${back('#trade/feed', 'Feed')}
@@ -37,7 +52,7 @@ export async function renderCheck(body, [id]) {
           ['AI model', c.model || '-'], ['Calls to the model', c.model_calls],
           ['Tokens read / written', `${Number(c.input_tokens).toLocaleString('en-US')} / ${Number(c.output_tokens).toLocaleString('en-US')}`],
           ['Web searches', c.searches], ['Pages read', c.fetches], ['Paper orders', c.orders], ['Cost', cost(c.cost_usd)],
-          ['Account value after', c.equity == null ? '-' : money(c.equity)],
+          ...BOOKS.map((b) => [`${POT[b]} pot after`, c[`equity_${b}`] == null ? '-' : cash(c[`equity_${b}`], b)]),
         ])}
         ${c.playbook_version ? `<a class="btn" href="#trade/playbook/${esc(c.playbook_version)}">Playbook v${esc(c.playbook_version)} used</a>` : ''}
       </div>
@@ -71,9 +86,10 @@ function eventRow(e) {
   const [icon, label] = TYPES[e.type] ?? ['•', e.type];
   const d = e.data ?? {};
   const [line, detail] = describe(e, d);
+  const head = e.type === 'signal' ? `Looked at ${SIGNALS[d.source] ?? d.source}:` : label;
   return `
     <details class="t-ev${e.type === 'error' ? ' error' : ''}" data-type="${esc(e.type)}">
-      <summary><span aria-hidden="true">${icon}</span><span class="t-ev-line"><b>${esc(label)}</b> ${esc(line)}</span></summary>
+      <summary><span aria-hidden="true">${icon}</span><span class="t-ev-line"><b>${esc(head)}</b> ${esc(line)}</span></summary>
       <div class="t-ev-body">
         ${detail}
         ${e.has_raw ? `<button class="btn" data-raw="${esc(e.id)}">Show full text</button><pre class="t-pre t-raw" hidden></pre>` : ''}
@@ -124,17 +140,23 @@ function describe(e, d) {
     }
     case 'quotes': {
       const q = Object.entries(d.quotes ?? {});
-      return [q.map(([s]) => s).join(', ') || title, kv(q.map(([s, v]) => [s, money(v?.price)]))];
+      return [q.map(([s]) => s).join(', ') || title, kv(q.map(([s, v]) => [s, cash(v?.price, bookOf(s))]))];
     }
     case 'history':
       return [`${d.symbol}, last ${d.days} days`, para(`Looked at daily closing prices of ${d.symbol} for ${d.days} days.`)];
+    case 'signal': {
+      const lines = d.lines ?? [];
+      return [`${d.query ?? ''} (${d.count ?? lines.length})`, lines.length
+        ? `<ul class="t-ul">${lines.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : para('Nothing found.')];
+    }
     case 'watchlist':
       return [(d.symbols ?? []).join(', '), `${para((d.symbols ?? []).join(', '))}${d.reason ? para(`Why: ${d.reason}`) : ''}`];
     case 'order': {
       const o = d.order ?? d;
       const no = o.status === 'rejected';
+      const book = o.book ?? bookOf(o.symbol);
       return [`${no ? 'Rejected: ' : ''}${o.side} ${shares(o.shares)} ${o.symbol}`, `
-        ${kv([['Side', o.side], ['Symbol', o.symbol], ['Shares', shares(o.shares)], ['Price', o.price == null ? '-' : money(o.price)], ['Fee', money(o.fee)]])}
+        ${kv([['Side', o.side], ['Symbol', o.symbol], ['Shares', shares(o.shares)], ['Pot', `${POT[book]} (${o.currency ?? book.toUpperCase()})`], ['Price', o.price == null ? '-' : cash(o.price, book)], ...(o.fee ? [['Fee', cash(o.fee, book)]] : [])])}
         ${no ? `<p class="t-wrap t-warn">Rejected: ${esc(o.reject_reason)}</p>` : ''}
         ${o.thesis ? para(`Reason (thesis): ${o.thesis}`) : ''}${o.exit_plan ? para(`When it will sell: ${o.exit_plan}`) : ''}`];
     }

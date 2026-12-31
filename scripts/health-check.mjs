@@ -60,7 +60,7 @@ try {
     '/api/status', '/api/settings', '/api/admin/update', '/api/admin/overview', `/api/food?date=${today}`, '/api/food/recent',
     '/api/food/favorites', `/api/food/history?end=${today}&days=7`, `/api/gym/overview?today=${today}`, '/api/exercises',
     '/api/workouts', '/api/routines', '/api/bodyweight', `/api/fasts?today=${today}&tz=0`, `/api/assistant?today=${today}`,
-    '/api/notify', `/api/fun/state?today=${today}`,
+    '/api/notify', `/api/fun/state?today=${today}`, '/api/trading/summary',
   ]) await get(path);
 } catch (err) {
   console.log(`The app is not whole: ${err.message}${err.cause ? ` (${err.cause.message})` : ''}`);

@@ -2,8 +2,9 @@
 // "check now". Nothing here calls the AI or a data source except POST /check.
 import { tdb, tradingDbPath, rawDbPath, tradingSettings, saveTradingSettings, readRaw, currentPlaybook, plain } from './db.js';
 import { traderSpend, hasTraderCredentials } from './ai.js';
-import { marketClock, priceSource, historySource, cachedQuotes } from './market.js';
-import { getAccount, valuation } from './broker.js';
+import { signalSources } from './signals.js';
+import { marketClocks, potMarkets, historySource, cachedQuotes } from './market.js';
+import { BOOKS, bookOf, orderOut, getAccount, valuation } from './broker.js';
 import { getDoc, searchDocs, kindCounts } from './memory.js';
 import { listSecrets, setSecret, deleteSecret } from './secrets.js';
 import { startCheck, runningCheck } from './agent.js';
@@ -12,28 +13,31 @@ import { nextCheckAt, fileBytes } from './scheduler.js';
 const parse = (s, fallback) => { try { return JSON.parse(s); } catch { return fallback; } };
 const int = (v, def, min, max) => { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; };
 
-function accountOut() {
+// Both pots, US first, or null before the first check has started the account.
+function accountsOut() {
   const acct = getAccount();
   if (!acct) return null;
   const quotes = cachedQuotes();
-  const v = valuation(quotes);
-  // Day change: against the last recorded value before today (New York date of the newest snapshot).
-  const lastPoint = tdb.prepare('SELECT at FROM equity ORDER BY id DESC LIMIT 1').get();
-  const prev = lastPoint ? tdb.prepare('SELECT equity FROM equity WHERE date(at) < date(?) ORDER BY id DESC LIMIT 1').get(lastPoint.at) : null;
-  const priced = Object.values(quotes).map((q) => q.at).sort().pop() ?? null;
-  return {
-    started_at: acct.started_at,
-    starting_cash: acct.starting_cash,
-    cash: v.cash,
-    equity: v.equity,
-    return_pct: (v.equity / acct.starting_cash - 1) * 100,
-    day_change: prev ? v.equity - prev.equity : null,
-    benchmark: acct.benchmark && v.benchmark_value != null
-      ? { symbol: acct.benchmark.symbol, value: v.benchmark_value, return_pct: (v.benchmark_value / acct.starting_cash - 1) * 100 }
-      : null,
-    positions: v.positions,
-    priced_at: priced,
-  };
+  const values = valuation(quotes);
+  return Object.entries(BOOKS).map(([book, { currency, label, market }]) => {
+    const v = values[book];
+    const change = (value) => (value / v.starting_cash - 1) * 100;
+    // Day change: against the last recorded value before the day of the newest snapshot.
+    const lastPoint = tdb.prepare('SELECT at FROM equity WHERE book = ? ORDER BY id DESC LIMIT 1').get(book);
+    const prev = lastPoint ? tdb.prepare('SELECT equity FROM equity WHERE book = ? AND date(at) < date(?) ORDER BY id DESC LIMIT 1').get(book, lastPoint.at) : null;
+    return {
+      book, currency, label, market,
+      started_at: acct.started_at,
+      starting_cash: v.starting_cash,
+      cash: v.cash,
+      equity: v.equity,
+      return_pct: change(v.equity),
+      day_change: prev ? v.equity - prev.equity : null,
+      benchmark: v.benchmark_value != null ? { symbol: v.benchmark_symbol, value: v.benchmark_value, return_pct: change(v.benchmark_value) } : null,
+      positions: v.positions,
+      priced_at: Object.entries(quotes).filter(([symbol]) => bookOf(symbol) === book).map(([, q]) => q.at).sort().pop() ?? null,
+    };
+  });
 }
 
 function spendOut() {
@@ -50,25 +54,28 @@ function spendOut() {
 
 async function summary() {
   const settings = tradingSettings();
-  const clock = marketClock();
-  const price = priceSource();
+  const clocks = marketClocks();
+  const pots = potMarkets(clocks);
+  const clockOut = ({ open, now_et, reason, next_open, closes_at }) => ({ open, now_et, reason, next_open, closes_at });
   const running = runningCheck();
   const pb = currentPlaybook();
   const count = (sql) => tdb.prepare(sql).get().n;
-  const last = tdb.prepare(`SELECT * FROM checks WHERE status != 'running' ORDER BY id DESC LIMIT 1`).get();
+  const last = tdb.prepare(`SELECT * FROM checks WHERE status != 'running' AND kind != 'review' ORDER BY id DESC LIMIT 1`).get();
   return {
     settings,
     status: {
       enabled: settings.enabled,
       running: Boolean(running),
-      mode: price.ready && clock.open ? 'trade' : 'research',
-      market: { open: clock.open, now_et: clock.now_et, reason: clock.reason, next_open: clock.next_open, closes_at: clock.closes_at },
+      mode: Object.values(pots).some((p) => p.can_trade) ? 'trade' : 'research',
+      markets: { us: clockOut(clocks.us), tsx: clockOut(clocks.tsx) },
+      any_open: clocks.any_open,
       next_check_at: nextCheckAt(),
       ai_ready: hasTraderCredentials(),
-      price_source: price,
+      price_sources: { usd: pots.usd.source, cad: pots.cad.source },
       history_source: historySource(),
+      signals: signalSources().map(({ name, label, ready, note }) => ({ name, label, ready, note })),
     },
-    account: accountOut(),
+    accounts: accountsOut(),
     spend: spendOut(),
     last_check: plain(last) ?? null,
     playbook: { version: pb.version, created_at: pb.created_at, author: pb.author, change_note: pb.change_note },
@@ -159,15 +166,17 @@ export function registerTradingRoutes(route, { HttpError, bad, notFound, reqId, 
 
   route('GET', '/api/trading/orders', ({ query }) => {
     const before = int(query.get('before'), Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER);
-    return { orders: tdb.prepare('SELECT * FROM orders WHERE id < ? ORDER BY id DESC LIMIT ?').all(before, int(query.get('limit'), 100, 1, 500)).map(plain) };
+    return { orders: tdb.prepare('SELECT * FROM orders WHERE id < ? ORDER BY id DESC LIMIT ?').all(before, int(query.get('limit'), 100, 1, 500)).map(orderOut) };
   });
 
   route('GET', '/api/trading/equity', ({ query }) => {
     const days = int(query.get('days'), 90, 1, 3650);
-    const rows = tdb.prepare(`SELECT at, equity, benchmark_value FROM equity WHERE at >= datetime('now', ?) ORDER BY id`).all(`-${days} days`);
+    const book = query.get('book') || 'usd';
+    if (!Object.hasOwn(BOOKS, book)) throw bad('The pot must be usd or cad.');
+    const rows = tdb.prepare(`SELECT at, equity, benchmark_value FROM equity WHERE book = ? AND at >= datetime('now', ?) ORDER BY id`).all(book, `-${days} days`);
     // Keep the chart light on the phone: at most ~300 points, always including the newest.
     const step = Math.ceil(rows.length / 300) || 1;
-    return { points: rows.filter((_, i) => i % step === 0 || i === rows.length - 1).map(plain) };
+    return { book, currency: BOOKS[book].currency, points: rows.filter((_, i) => i % step === 0 || i === rows.length - 1).map(plain) };
   });
 
   route('GET', '/api/trading/playbooks', () => {

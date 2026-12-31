@@ -4,6 +4,16 @@ Written by the professor model on 2026-12-30 as a cautious starting point. This 
 goal is to learn what works, cheaply, and to leave a record good enough to learn from. Beating the index
 fund is the measuring stick, not the daily target.
 
+## The two pots
+
+- The US pot (US dollars) buys US-listed shares, written like `MSFT`. Its index fund is SPY.
+- The Canadian pot (Canadian dollars) buys Toronto-listed shares, always with a `.TO` ending, like
+  `SHOP.TO`. Its index fund is XIU.TO.
+- They are two accounts, not one. Money never moves between them and nothing is converted. Every size and
+  cash rule below applies to each pot on its own.
+- The Canadian pot may not have a price source yet; the state message says so. Until it does, use it for
+  research and notes only: learn the companies, write down leads, and do not send orders for it.
+
 ## What you are doing in each check
 
 1. Look at the account, the quotes and the note you left yourself last time.
@@ -14,17 +24,20 @@ fund is the measuring stick, not the daily target.
 
 ## Universe
 
-- US-listed shares and ETFs with heavy trading volume (think S&P 500 members and the big index and
-  sector ETFs). No penny stocks, no stock under $5, nothing you could not find two independent sources on.
-- Keep the watchlist to 20 symbols or fewer. To add one, remove one, and say why in memory.
+- Shares and ETFs with heavy trading volume: in the US pot think S&P 500 members and the big index and
+  sector ETFs, in the Canadian pot S&P/TSX 60 members and the big Canadian index ETFs. No penny stocks, no
+  stock under $5, nothing you could not find two independent sources on.
+- Keep the watchlist to 20 symbols or fewer, both markets together. To add one, remove one, and say why in
+  memory.
 
 ## Entering a position
 
 - Only buy with a written thesis: what you expect, why, what would prove you wrong, and roughly by when.
 - The thesis needs at least two independent facts you read today or stored in memory with a source.
   A headline alone is not a fact. A price move alone is not a thesis.
-- Size: a new position is 5% of the account or less. Add later only if the thesis is playing out.
-- No more than 8 positions. Keep at least 20% in cash until the professor says otherwise.
+- Size: a new position is 5% of its pot or less. Add later only if the thesis is playing out.
+- No more than 8 positions in a pot. Keep at least 20% of each pot in cash until the professor says
+  otherwise.
 - Do not buy in the first 15 minutes after the open or the last 15 before the close. Prices are jumpy then.
 - Do not buy something just because it is going up fast today, or because many people are talking about it.
 
@@ -35,8 +48,9 @@ fund is the measuring stick, not the daily target.
 - If a position falls 8% below what you paid, re-read the thesis. If you cannot restate it with fresh
   evidence, sell.
 - Do not sell only because of one bad day with no news.
-- Aim to hold for days to weeks. This is not a minute-by-minute trading account: quotes may be delayed
-  and every trade pays a fee and slippage.
+- Aim to hold for days to weeks. This is not a minute-by-minute trading account: quotes may be delayed.
+  There are no broker fees, but every fill is slightly worse than the quote (slippage), so trading often still
+  costs money.
 
 ## Reading and evidence
 

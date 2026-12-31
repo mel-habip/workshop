@@ -10,6 +10,10 @@ const file = path.join(dataDir, 'secrets.json');
 export const KNOWN_SECRETS = [
   { name: 'finnhub', label: 'Finnhub', help: 'Live US stock quotes and company news. Free account, email only.', url: 'https://finnhub.io/register' },
   { name: 'twelvedata', label: 'Twelve Data', help: 'Daily price history for the benchmark and backtests. Free account.', url: 'https://twelvedata.com/pricing' },
+  { name: 'finra_client_id', label: 'FINRA API client ID', help: 'Daily short selling figures. Create a free Individual User account, then a Public credential in the API Console. This is its ID.', url: 'https://developer.finra.org/docs' },
+  { name: 'finra_client_secret', label: 'FINRA API client secret', help: 'The secret that belongs to the FINRA client ID.', url: 'https://developer.finra.org/docs' },
+  { name: 'bluesky_handle', label: 'Bluesky handle', help: 'Your Bluesky user name, like name.bsky.social. Used to search public posts.', url: 'https://bsky.app/settings/app-passwords' },
+  { name: 'bluesky_app_password', label: 'Bluesky app password', help: 'Create a separate app password on this page. Never use your main Bluesky password here.', url: 'https://bsky.app/settings/app-passwords' },
 ];
 
 function readAll() {

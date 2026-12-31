@@ -1,9 +1,9 @@
 // Inline SVG charts for trading. No libraries.
 import { esc } from '../core.js';
-import { money, day, cost } from './common.js';
+import { cash, day, cost } from './common.js';
 
 /** Bot value vs index fund over time. points: [{at, equity, benchmark_value}] oldest first. */
-export function equityChart(points) {
+export function equityChart(points, book) {
   if (!points || points.length < 2) return '<p class="muted small center">The chart appears after a couple of checks with prices.</p>';
   const W = 340, H = 130, padX = 4, top = 14, bottom = 16;
   const all = points.flatMap((p) => [p.equity, p.benchmark_value]).filter((v) => Number.isFinite(v));
@@ -21,11 +21,11 @@ export function equityChart(points) {
     }).join('');
   };
   return `
-    <svg class="t-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Paper account value compared with the index fund">
+    <svg class="t-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${book === 'cad' ? 'Canadian' : 'US'} pot value compared with the index fund">
       <path class="t-line bench" d="${path('benchmark_value')}"/>
       <path class="t-line bot" d="${path('equity')}"/>
-      <text class="t-axis" x="${padX}" y="9">${esc(money(hi, 0))}</text>
-      <text class="t-axis" x="${padX}" y="${H - bottom - 2}">${esc(money(lo, 0))}</text>
+      <text class="t-axis" x="${padX}" y="9">${esc(cash(hi, book, 0))}</text>
+      <text class="t-axis" x="${padX}" y="${H - bottom - 2}">${esc(cash(lo, book, 0))}</text>
       <text class="t-axis" x="${padX}" y="${H - 3}">${esc(day(points[0].at))}</text>
       <text class="t-axis" x="${W - padX}" y="${H - 3}" text-anchor="end">${esc(day(points[points.length - 1].at))}</text>
     </svg>

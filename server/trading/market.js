@@ -1,17 +1,19 @@
 // Market hours, live quotes and daily price history. No AI.
 // Prices need a free key saved under Sources: no source without a key clearly allows this use.
+// Each pot (see BOOKS in broker.js) has its own market, calendar and list of sources. To add a source, for example one for
+// Toronto: write one function in QUOTE_FETCHERS (or HISTORY_FETCHERS), then name it in PROVIDERS, SOURCES and secrets.js.
 //   Finnhub      live quotes        https://finnhub.io/docs/api/quote (60 calls a minute on the free plan)
 //   Twelve Data  daily history, and quotes when it is the only key saved
 //                https://twelvedata.com/docs/market-data (free plan: 8 credits a minute, 800 a day, 1 per symbol)
 //   fake         made-up prices for tests, only when the TRADING_FAKE_QUOTES=1 environment variable is set
-import { tdb, getState, setState, tx } from './db.js';
-import { getSecret } from './secrets.js';
+import { tdb, getState, setState, tradingSettings, tx } from './db.js';
+import { getSecret, listSecrets } from './secrets.js';
+import { BOOKS, SYMBOL_RE, bookOf } from './broker.js';
 
-const SYMBOL_RE = /^[A-Z][A-Z.\-]{0,9}$/;
 const pad = (n) => String(n).padStart(2, '0');
 const stamp = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 
-// ---------- NYSE calendar ----------
+// ---------- NYSE and TSX calendars ----------
 
 // Official dates, checked 2026-12-30: https://www.nyse.com/markets/hours-calendars (2027-2029) and
 // https://ir.theice.com/press/news-details/2025/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar/default.aspx
@@ -24,6 +26,15 @@ export const OFFICIAL = {
   2027: { days: ['01-01', '01-18', '02-15', '03-26', '05-31', '06-18', '07-05', '09-06', '11-25', '12-24'], early: ['11-26'] },
   2028: { days: [null, '01-17', '02-21', '04-14', '05-29', '06-19', '07-04', '09-04', '11-23', '12-25'], early: ['07-03', '11-24'] },
   2029: { days: ['01-01', '01-15', '02-19', '03-30', '05-28', '06-19', '07-04', '09-03', '11-22', '12-25'], early: ['07-03', '11-23', '12-24'] },
+};
+
+// Toronto Stock Exchange, same layout (dates supplied 2026-12-30). When Christmas falls on a weekend, the two closed weekdays are
+// listed in the order Christmas, Boxing Day.
+const TSX_NAMES = ["New Year's Day", 'Family Day', 'Good Friday', 'Victoria Day', 'Canada Day', 'Civic Holiday', 'Labour Day',
+  'Thanksgiving', 'Christmas Day', 'Boxing Day'];
+export const OFFICIAL_TSX = {
+  2026: { days: ['01-01', '02-16', '04-03', '05-18', '07-01', '08-03', '09-07', '10-12', '12-25', '12-28'], early: ['12-24'] },
+  2027: { days: ['01-01', '02-15', '03-26', '05-24', '07-01', '08-02', '09-06', '10-11', '12-27', '12-28'], early: ['12-24'] },
 };
 
 const utc = (date) => new Date(`${date}T00:00:00Z`);
@@ -64,25 +75,45 @@ export function ruleCalendar(year) {
   return { holidays, early: new Set(early) };
 }
 
-const calendars = new Map();
-function calendar(year) {
-  if (!calendars.has(year)) {
-    const o = OFFICIAL[year];
-    calendars.set(year, o
-      ? { holidays: new Map(o.days.map((d, i) => [`${year}-${d}`, NAMES[i]]).filter((_, i) => o.days[i])), early: new Set(o.early.map((d) => `${year}-${d}`)) }
-      : ruleCalendar(year));
-  }
-  return calendars.get(year);
+/** The same from Toronto's rules: a weekend holiday is observed on the next weekday that is not already a holiday. */
+export function ruleCalendarTsx(year) {
+  const nextWeekday = (date) => { while (weekday(date) % 6 === 0) date = addDays(date, 1); return date; };
+  const christmas = nextWeekday(`${year}-12-25`);
+  const boxing = nextWeekday(addDays(christmas, 1));
+  const days = [
+    nextWeekday(`${year}-01-01`), nthWeekday(year, 2, 1, 3), addDays(easter(year), -2),
+    addDays(`${year}-05-24`, -((weekday(`${year}-05-24`) + 6) % 7)), // the Monday before May 25
+    nextWeekday(`${year}-07-01`), nthWeekday(year, 8, 1, 1), nthWeekday(year, 9, 1, 1), nthWeekday(year, 10, 1, 2), christmas, boxing,
+  ];
+  return { holidays: new Map(days.map((d, i) => [d, TSX_NAMES[i]])), early: new Set([`${year}-12-24`].filter((d) => weekday(d) % 6 !== 0)) };
 }
-const holidayName = (date) => calendar(Number(date.slice(0, 4))).holidays.get(date) ?? null;
-const isTradingDay = (date) => weekday(date) % 6 !== 0 && !holidayName(date);
+
+const MARKETS = {
+  us: { names: NAMES, official: OFFICIAL, rule: ruleCalendar },
+  tsx: { names: TSX_NAMES, official: OFFICIAL_TSX, rule: ruleCalendarTsx },
+};
+const calendars = new Map();
+function calendar(year, market) {
+  const key = `${market} ${year}`;
+  if (!calendars.has(key)) {
+    const { names, official, rule } = MARKETS[market];
+    const o = official[year];
+    calendars.set(key, o
+      ? { holidays: new Map(o.days.map((d, i) => [`${year}-${d}`, names[i]]).filter((_, i) => o.days[i])), early: new Set(o.early.map((d) => `${year}-${d}`)) }
+      : rule(year));
+  }
+  return calendars.get(key);
+}
+const holidayName = (date, market) => calendar(Number(date.slice(0, 4)), market).holidays.get(date) ?? null;
+const isTradingDay = (date, market) => weekday(date) % 6 !== 0 && !holidayName(date, market);
 const OPEN_MIN = 9 * 60 + 30;
-const closeMin = (date) => (calendar(Number(date.slice(0, 4))).early.has(date) ? 13 * 60 : 16 * 60);
-function stepTradingDay(date, step) {
-  do date = addDays(date, step); while (!isTradingDay(date));
+const closeMin = (date, market) => (calendar(Number(date.slice(0, 4)), market).early.has(date) ? 13 * 60 : 16 * 60);
+function stepTradingDay(date, step, market) {
+  do date = addDays(date, step); while (!isTradingDay(date, market));
   return date;
 }
 
+// Toronto keeps the same clock as New York, so one time zone serves both markets.
 const etFormat = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
 });
@@ -103,14 +134,15 @@ function fromEt(date, minutes) {
 // Tests only: with the fake price source on, TRADING_FAKE_NOW (an ISO time) pretends it is that moment.
 const clockNow = () => (process.env.TRADING_FAKE_QUOTES === '1' && process.env.TRADING_FAKE_NOW ? new Date(process.env.TRADING_FAKE_NOW) : new Date());
 
-export function marketClock(now = clockNow()) {
+/** Opening hours of one market: 'us' (NYSE, NASDAQ) or 'tsx' (Toronto). */
+export function marketClock(now = clockNow(), market = 'us') {
   const { date, minutes, text } = toEt(now);
-  const trading = isTradingDay(date);
-  const close = closeMin(date);
+  const trading = isTradingDay(date, market);
+  const close = closeMin(date, market);
   const open = trading && minutes >= OPEN_MIN && minutes < close;
   const ahead = trading && minutes < OPEN_MIN;
   let reason = 'after the close';
-  if (holidayName(date)) reason = `holiday: ${holidayName(date)}`;
+  if (holidayName(date, market)) reason = `holiday: ${holidayName(date, market)}`;
   else if (!trading) reason = 'weekend';
   else if (open) reason = 'open';
   else if (ahead) reason = 'before the open';
@@ -120,49 +152,113 @@ export function marketClock(now = clockNow()) {
     reason,
     opens_at: ahead ? fromEt(date, OPEN_MIN).toISOString() : null,
     closes_at: open ? fromEt(date, close).toISOString() : null,
-    next_open: fromEt(ahead ? date : stepTradingDay(date, 1), OPEN_MIN).toISOString(),
+    next_open: fromEt(ahead ? date : stepTradingDay(date, 1, market), OPEN_MIN).toISOString(),
     minutes_since_open: open ? minutes - OPEN_MIN : null,
     minutes_to_close: open ? close - minutes : null,
   };
 }
 
-function lastCompletedDay(now = new Date()) {
+export function marketClocks(now = clockNow()) {
+  const us = marketClock(now, 'us');
+  const tsx = marketClock(now, 'tsx');
+  return { us, tsx, any_open: us.open || tsx.open };
+}
+
+/** What each pot can do right now: { usd: { clock, source, can_trade }, cad: {...} }. */
+export function potMarkets(clocks = marketClocks()) {
+  return Object.fromEntries(Object.entries(BOOKS).map(([book, { market }]) => {
+    const source = priceSource(book);
+    return [book, { clock: clocks[market], source, can_trade: clocks[market].open && source.ready }];
+  }));
+}
+
+const marketOf = (symbol) => BOOKS[bookOf(symbol)].market;
+function lastCompletedDay(market, now = new Date()) {
   const { date, minutes } = toEt(now);
-  return isTradingDay(date) && minutes >= closeMin(date) ? date : stepTradingDay(date, -1);
+  return isTradingDay(date, market) && minutes >= closeMin(date, market) ? date : stepTradingDay(date, -1, market);
 }
 
 // ---------- which source ----------
 
+const PROVIDERS = {
+  finnhub: { label: 'Finnhub', per_minute: 60 },
+  twelvedata: { label: 'Twelve Data', per_minute: 8 },
+};
+const LABELS = Object.fromEntries(Object.entries(PROVIDERS).map(([name, p]) => [name, p.label]));
+const callTimes = Object.fromEntries(Object.keys(PROVIDERS).map((name) => [name, []]));
 const fakeOn = () => process.env.TRADING_FAKE_QUOTES === '1';
 
-export function priceSource() {
-  if (fakeOn()) return { name: 'fake', ready: true, note: 'These are made-up test prices, not real ones.' };
-  if (getSecret('finnhub')) return { name: 'finnhub', ready: true, note: 'Prices come from Finnhub.' };
-  if (getSecret('twelvedata')) return { name: 'twelvedata', ready: true, note: 'Prices come from Twelve Data, which only allows 8 lookups a minute. A Finnhub key allows more.' };
-  return { name: null, ready: false, note: 'Add a Finnhub key under Sources to get prices.' };
+// First choice first. A source counts only when its key (same name in secrets.js) is saved.
+const SOURCES = {
+  quotes: { usd: ['finnhub', 'twelvedata'], cad: ['finnhub'] },
+  history: { usd: ['twelvedata'], cad: ['twelvedata'] },
+};
+const RETRY_REFUSED_MS = 24 * 60 * 60 * 1000;
+
+// Free plans may leave Toronto out, and only trying tells. The last answer is remembered so the app can show it without a
+// lookup, and a refusing source is asked again once a day, or at once when its key is saved again.
+const outcomeKey = (kind, book, name) => `source:${kind}:${book}:${name}`;
+const keySetAt = (name) => listSecrets().find((s) => s.name === name)?.set_at ?? null;
+function lastOutcome(kind, book, name) {
+  const last = getState(outcomeKey(kind, book, name));
+  return last?.key_set_at === keySetAt(name) ? last : null;
 }
-export function historySource() {
-  if (fakeOn()) return { name: 'fake', ready: true, note: 'This is made-up test history, not real prices.' };
-  if (getSecret('twelvedata')) return { name: 'twelvedata', ready: true, note: 'Daily price history comes from Twelve Data.' };
-  return { name: null, ready: false, note: 'Add a Twelve Data key under Sources to get price history.' };
+/** After a lookup. Nothing found says little about one odd symbol, but a lot when nothing ever worked or the index fund is missing. */
+function noteOutcome(kind, book, name, symbols, found) {
+  if (name === 'fake' || book === 'usd') return;
+  if (!found && lastOutcome(kind, book, name)?.ok && !symbols.includes(tradingSettings().benchmark_cad)) return;
+  setState(outcomeKey(kind, book, name), { ok: found, at_ms: Date.now(), key_set_at: keySetAt(name) });
+}
+
+/** The source to use for a pot: { name, last, ready, attempt }. attempt is also true when a refusing source is due another try. */
+function choose(kind, book) {
+  if (fakeOn()) return { name: 'fake', last: null, ready: true, attempt: true };
+  const options = SOURCES[kind][book].filter((name) => getSecret(name)).map((name) => {
+    const last = book === 'usd' ? null : lastOutcome(kind, book, name);
+    const ready = last?.ok !== false;
+    return { name, last, ready, attempt: ready || Date.now() - last.at_ms >= RETRY_REFUSED_MS };
+  });
+  return options.find((o) => o.ready) ?? options.find((o) => o.attempt) ?? options[0] ?? { name: null, last: null, ready: false, attempt: false };
+}
+
+export function priceSource(book = 'usd') {
+  const { name, last, ready } = choose('quotes', book);
+  let note;
+  if (name === 'fake') note = 'These are made-up test prices, not real ones.';
+  else if (book === 'cad') {
+    if (!name) note = 'There is no source for Toronto prices yet. A Finnhub key under Sources is worth a try, but its free plan may only cover US stocks.';
+    else if (!ready) note = `${LABELS[name]} does not give Toronto prices with the saved key, so the Canadian pot can only research for now.`;
+    else note = last ? `Toronto prices come from ${LABELS[name]}.` : `Toronto prices have not been tried yet. ${LABELS[name]} will be asked at the next check.`;
+  } else if (name === 'finnhub') note = 'Prices come from Finnhub.';
+  else if (name === 'twelvedata') note = 'Prices come from Twelve Data, which only allows 8 lookups a minute. A Finnhub key allows more.';
+  else note = 'Add a Finnhub key under Sources to get prices.';
+  return { name, ready, note };
+}
+export function historySource(book = 'usd') {
+  const { name, last, ready } = choose('history', book);
+  let note;
+  if (name === 'fake') note = 'This is made-up test history, not real prices.';
+  else if (!name) note = 'Add a Twelve Data key under Sources to get price history.';
+  else if (book === 'cad') {
+    if (!ready) note = `${LABELS[name]} does not give Toronto price history with the saved key. Its free plan leaves Toronto out.`;
+    else note = last ? `Toronto price history comes from ${LABELS[name]}.` : `Toronto price history has not been tried yet. ${LABELS[name]}'s free plan may leave it out.`;
+  } else note = 'Daily price history comes from Twelve Data.';
+  return { name, ready, note };
 }
 
 // ---------- fetching ----------
 
-const LABELS = { finnhub: 'Finnhub', twelvedata: 'Twelve Data' };
-const PER_MINUTE = { finnhub: 60, twelvedata: 8 };
-const callTimes = { finnhub: [], twelvedata: [] };
-
-// stop: true means every further call would fail the same way, so the caller should not go on.
-const problem = (message, stop = false) => Object.assign(new Error(message), { stop });
+// stop: every further call would fail the same way, so the caller should not go on.
+// no_data: the source answered, but has nothing for this symbol.
+const problem = (message, flags = {}) => Object.assign(new Error(message), flags);
 
 // Provider messages are never passed on: they could repeat the key.
 function statusProblem(source, code, symbol) {
   const label = LABELS[source];
-  if (code === 429) return problem(`${label} says its free limit is used up for now. Try again in a few minutes.`, true);
-  if (code === 401) return problem(`${label} did not accept the saved key. Check it under Sources.`, true);
-  if (code === 403) return problem(`${label} does not include ${symbol} in the free plan.`);
-  if (code === 400 || code === 404) return problem(`${label} does not know the symbol ${symbol}.`);
+  if (code === 429) return problem(`${label} says its free limit is used up for now. Try again in a few minutes.`, { stop: true });
+  if (code === 401) return problem(`${label} did not accept the saved key. Check it under Sources.`, { stop: true, bad_key: true });
+  if (code === 403) return problem(`${label} does not include ${symbol} in the free plan.`, { no_data: true });
+  if (code === 400 || code === 404) return problem(`${label} does not know the symbol ${symbol}.`, { no_data: true });
   return problem(`${label} had a problem (code ${code}).`);
 }
 
@@ -170,7 +266,8 @@ async function getJson(source, url, headers, symbol) {
   const times = callTimes[source];
   const now = Date.now();
   while (times.length && now - times[0] >= 60000) times.shift();
-  if (times.length >= PER_MINUTE[source]) throw problem(`${LABELS[source]} allows ${PER_MINUTE[source]} lookups a minute and they are used up. Try again in a minute.`, true);
+  const { per_minute } = PROVIDERS[source];
+  if (times.length >= per_minute) throw problem(`${LABELS[source]} allows ${per_minute} lookups a minute and they are used up. Try again in a minute.`, { stop: true });
   times.push(now);
 
   let res;
@@ -192,7 +289,7 @@ const twelve = (endpoint, params, symbol) => getJson('twelvedata', `https://api.
   { Authorization: `apikey ${getSecret('twelvedata')}` }, symbol);
 
 function toQuote(source, symbol, price, prev, unix) {
-  if (!(price > 0) || !(unix > 0)) throw problem(`${LABELS[source]} has no price for ${symbol}.`);
+  if (!(price > 0) || !(unix > 0)) throw problem(`${LABELS[source]} has no price for ${symbol}.`, { no_data: true });
   return { price, prev_close: prev > 0 ? prev : null, at: stamp(unix * 1000), source };
 }
 
@@ -216,32 +313,51 @@ const QUOTE_FETCHERS = {
 const MAX_SYMBOLS = 40;
 const CONCURRENCY = 4;
 
-/** Latest prices. A symbol that fails lands in `errors`; it only throws when there is no source at all. */
+/** Latest prices, each pot from its own source. A symbol that fails lands in `errors`; it only throws when there is no source at all. */
 export async function getQuotes(symbols) {
-  const source = priceSource();
-  if (!source.ready) throw new Error(source.note);
+  if (Object.keys(BOOKS).every((book) => !choose('quotes', book).name)) throw new Error(priceSource('usd').note);
   const quotes = {};
   const errors = {};
-  const queue = [];
+  const wanted = Object.fromEntries(Object.keys(BOOKS).map((book) => [book, []]));
+  let count = 0;
   for (const symbol of new Set((symbols || []).map((s) => String(s).trim().toUpperCase()))) {
     if (!SYMBOL_RE.test(symbol)) errors[symbol] = 'That is not a valid ticker symbol.';
-    else if (queue.length >= MAX_SYMBOLS) errors[symbol] = `Only ${MAX_SYMBOLS} symbols can be looked up at once.`;
-    else queue.push(symbol);
+    else if (count >= MAX_SYMBOLS) errors[symbol] = `Only ${MAX_SYMBOLS} symbols can be looked up at once.`;
+    else { wanted[bookOf(symbol)].push(symbol); count++; }
   }
-  let stopped = null;
-  const worker = async () => {
-    while (queue.length) {
-      const symbol = queue.shift();
-      if (stopped) { errors[symbol] = stopped; continue; }
-      try {
-        quotes[symbol] = await QUOTE_FETCHERS[source.name](symbol);
-      } catch (err) {
-        errors[symbol] = err.message;
-        if (err.stop) stopped = err.message;
-      }
+  const stopped = {}; // source -> why it cannot be asked any more in this call
+  const worked = new Set();
+  // One pot after the other, US first: trouble with Toronto symbols must not cost the US ones their prices.
+  for (const [book, list] of Object.entries(wanted)) {
+    if (!list.length) continue;
+    const { name, attempt } = choose('quotes', book);
+    if (!attempt) {
+      for (const symbol of list) errors[symbol] = priceSource(book).note;
+      continue;
     }
-  };
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+    const queue = [...list];
+    let found = false;
+    let refused = false;
+    const worker = async () => {
+      while (queue.length) {
+        const symbol = queue.shift();
+        if (stopped[name]) { errors[symbol] = stopped[name]; continue; }
+        try {
+          quotes[symbol] = await QUOTE_FETCHERS[name](symbol);
+          found = true;
+        } catch (err) {
+          errors[symbol] = err.message;
+          if (err.stop) stopped[name] = err.message;
+          // A key that just worked for the other pot is not a bad key: this market is simply not included.
+          if (err.no_data || (err.bad_key && worked.has(name))) refused = true;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+    if (found) worked.add(name);
+    if (found || refused) noteOutcome('quotes', book, name, list, found);
+    if (!found && refused && !choose('quotes', book).ready) for (const symbol of list) errors[symbol] = priceSource(book).note;
+  }
   if (Object.keys(quotes).length) setState('quotes', { ...getState('quotes', {}), ...quotes });
   return { quotes, errors };
 }
@@ -262,21 +378,23 @@ export async function getHistory(symbol, days = MIN_FETCH) {
   const sym = String(symbol ?? '').trim().toUpperCase();
   if (!SYMBOL_RE.test(sym)) throw new Error('That is not a valid ticker symbol.');
   const want = Math.min(5000, Math.max(1, Math.trunc(Number(days)) || MIN_FETCH));
-  const source = historySource();
-  if (!source.ready) throw new Error(source.note);
+  const book = bookOf(sym);
+  const source = choose('history', book);
+  if (!source.attempt) throw new Error(historySource(book).note);
 
   const wanted = Math.max(want, MIN_FETCH);
   const metaKey = `bars:${sym}`;
   const meta = getState(metaKey);
   let bars = readBars(sym, source.name);
   let warning = null;
-  const upToDate = bars.length > 0 && bars.at(-1).date >= lastCompletedDay();
+  const upToDate = bars.length > 0 && bars.at(-1).date >= lastCompletedDay(marketOf(sym));
   const deepEnough = meta?.source === source.name && meta.days >= wanted;
   // The provider may not have yesterday's close yet (or the stock no longer trades), so do not ask again on every call.
   const askedRecently = deepEnough && bars.length > 0 && Date.now() - meta.fetched_ms < RETRY_MS;
   if (!(deepEnough && upToDate) && !askedRecently) {
     try {
-      bars = await fetchBars(sym, wanted, source.name);
+      bars = await HISTORY_FETCHERS[source.name](sym, wanted, lastCompletedDay(marketOf(sym)));
+      noteOutcome('history', book, source.name, [sym], true);
       // Replace everything: after a stock split the older closes change too.
       tx(() => {
         tdb.prepare('DELETE FROM bars WHERE symbol = ?').run(sym);
@@ -285,7 +403,8 @@ export async function getHistory(symbol, days = MIN_FETCH) {
         setState(metaKey, { source: source.name, days: wanted, fetched_ms: Date.now() });
       });
     } catch (err) {
-      if (!bars.length) throw err;
+      if (err.no_data) noteOutcome('history', book, source.name, [sym], false);
+      if (!bars.length) throw err.no_data && !choose('history', book).ready ? new Error(historySource(book).note) : err;
       warning = `${err.message} These are saved prices up to ${bars.at(-1).date}.`;
     }
   }
@@ -294,17 +413,23 @@ export async function getHistory(symbol, days = MIN_FETCH) {
 
 const readBars = (symbol, source) => tdb.prepare('SELECT date, close FROM bars WHERE symbol = ? AND source = ? ORDER BY date').all(symbol, source).map((r) => ({ ...r }));
 
-async function fetchBars(symbol, days, source) {
-  const last = lastCompletedDay();
-  if (source === 'fake') return fakeBars(symbol, days, last);
-  const data = await twelve('time_series', { symbol, interval: '1day', outputsize: Math.min(5000, days + 1), order: 'asc' }, symbol);
-  const bars = (Array.isArray(data?.values) ? data.values : [])
-    .map((v) => ({ date: String(v.datetime).slice(0, 10), close: Number(v.close) }))
-    .filter((b) => b.close > 0 && b.date <= last) // today's bar is still moving while the market is open
-    .sort((a, b) => (a.date < b.date ? -1 : 1));
-  if (!bars.length) throw problem(`Twelve Data has no price history for ${symbol}.`);
-  return bars;
-}
+// Each returns [{ date, close }], oldest first, up to and including `last` (the newest finished trading day).
+const HISTORY_FETCHERS = {
+  async twelvedata(symbol, days, last) {
+    // Twelve Data writes Toronto's RCI-B.TO as RCI.B with the exchange apart. Without the exchange it could return another company.
+    const listing = bookOf(symbol) === 'cad' ? { symbol: symbol.slice(0, -3).replaceAll('-', '.'), exchange: 'TSX' } : { symbol };
+    const data = await twelve('time_series', { ...listing, interval: '1day', outputsize: Math.min(5000, days + 1), order: 'asc' }, symbol);
+    const bars = (Array.isArray(data?.values) ? data.values : [])
+      .map((v) => ({ date: String(v.datetime).slice(0, 10), close: Number(v.close) }))
+      .filter((b) => b.close > 0 && b.date <= last) // today's bar is still moving while the market is open
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+    if (!bars.length) throw problem(`Twelve Data has no price history for ${symbol}.`, { no_data: true });
+    return bars;
+  },
+  async fake(symbol, days, last) {
+    return fakeCloses(symbol, last).slice(-days);
+  },
+};
 
 /** Pure: numbers from daily closes (oldest first). Anything without enough data is null. Uses closes only, no dividends. */
 export function computeStats(bars) {
@@ -356,15 +481,14 @@ function hash01(s) {
 function fakeCloses(symbol, until) {
   let price = 20 + hash01(symbol) * 300;
   const bars = [];
-  for (let date = '2020-01-02'; date <= until; date = stepTradingDay(date, 1)) {
+  for (let date = '2020-01-02'; date <= until; date = stepTradingDay(date, 1, marketOf(symbol))) {
     price *= 1 + (hash01(`${symbol} ${date}`) - 0.49) * 0.03;
     bars.push({ date, close: Math.round(price * 100) / 100 });
   }
   return bars;
 }
-const fakeBars = (symbol, days, last) => fakeCloses(symbol, last).slice(-days);
 function fakeQuote(symbol, now) {
-  const prev = fakeCloses(symbol, lastCompletedDay(now)).at(-1).close;
+  const prev = fakeCloses(symbol, lastCompletedDay(marketOf(symbol), now)).at(-1).close;
   const wobble = (hash01(`${symbol} ${Math.floor(now.getTime() / 60000)}`) - 0.5) * 0.01;
   return { price: Math.round(prev * (1 + wobble) * 10000) / 10000, prev_close: prev, at: stamp(now.getTime()), source: 'fake' };
 }

@@ -7,6 +7,7 @@
 .t-head .title { min-width: 0; }
 .t-tag { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 700; line-height: 18px; vertical-align: 1px; text-transform: uppercase; letter-spacing: 0.04em; }
 .t-tag.kind { color: var(--protein); }
+.t-tag.prof { color: var(--fat); background: color-mix(in srgb, var(--fat) 18%, transparent); }
 .t-tag.buy, .t-tag.add { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .t-tag.sell { color: var(--protein); background: color-mix(in srgb, var(--protein) 18%, transparent); }
 .t-tag.error { color: var(--danger); background: color-mix(in srgb, var(--danger) 18%, transparent); }
@@ -39,6 +40,12 @@
 .t-duo > div { display: flex; flex-direction: column; min-width: 0; }
 .t-duo b { font-size: 21px; line-height: 1.2; }
 .t-verdict { font-weight: 600; }
+.t-pots { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.t-pot { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.t-pot > b { font-size: 19px; line-height: 1.3; }
+.t-holdings { padding-block: var(--s2) 0; }
+.t-table .t-group th { text-align: left; padding: var(--s2) 0 2px; border-top: 1px solid var(--border); }
+.t-source + .t-source { border-top: 1px solid var(--border); padding-top: var(--s2); }
 .t-chart { width: 100%; height: auto; display: block; }
 .t-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .t-line.bot { stroke: var(--accent); }
