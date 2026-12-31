@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs on the laptop, as root. Sets up (or with --undo removes) read-only access for Claude.
+# Runs on the laptop, as root. Sets up (or with --undo removes) read-only access for Claude. The one thing the account
+# can send is a new playbook for the paper trading bot, as a text file into data/playbook-inbox (docs/laptop-access.md).
 # Usually started by scripts/apollo-setup.ps1 from the other computer. Safe to run again.
 #   sudo bash setup.sh PUBLIC_KEY_FILE
 #   sudo bash setup.sh --undo
@@ -137,6 +138,7 @@ check 'owns or can write nothing outside the shared temporary folders' test -z "
 check 'can ask the export service for status' grep -q '== version' <<<"$(as env SSH_ORIGINAL_COMMAND=status "$NODE" "$LIB/client.mjs")"
 check 'can get the logs' test -n "$(as env 'SSH_ORIGINAL_COMMAND=logs 2' "$NODE" "$LIB/client.mjs")"
 check 'can get the data' bash -c "runuser -u $USER_NAME -- env SSH_ORIGINAL_COMMAND=data $NODE $LIB/client.mjs | tar -tzf - | grep -qx workshop.db"
+check 'refuses a playbook that is not one' grep -q '^Refused' <<<"$(echo nonsense | as env SSH_ORIGINAL_COMMAND=playbook "$NODE" "$LIB/client.mjs")"
 check 'the app is still running' systemctl is-active --quiet mels-workshop
 if [ "$FAILED" = 0 ]; then
   echo; echo 'All set.'

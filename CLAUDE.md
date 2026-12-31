@@ -194,6 +194,14 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   the laptop, the 600 file mode of `secrets.json` on Linux. Known gaps: no weekly professor review, no backtester, no sentiment source,
   stock splits and dividends are not handled (a split would look like a huge loss), Haiku sometimes glues `finish_check` fields together
   (repaired in code).
+- 2026-12-30: paper trading bot, second piece, after Mel's answers: two pots (USD and CAD, no fees), the TSX calendar, crowd signals,
+  the professor's review from a Claude session, and the Trade tab for all of it. `node scripts/test-trading.mjs` (59 checks, whole checks
+  run with a stand-in for the AI) and `node scripts/test-signals.mjs` (13). One real Haiku check on a scratch server with made-up prices:
+  bought in both pots, used Hacker News, $0.004; a playbook dropped in the inbox became version 2 with a review row; screens in Chromium
+  at 375 px. Wikipedia, SEC and Hacker News were called for real; **FINRA and Bluesky only against stand-ins** (they need accounts).
+  **Never exercised:** real Finnhub / Twelve Data keys, so whether either answers for `.TO` symbols; `ssh apollo-reader playbook` on the
+  laptop (Mel has to re-run `apollo-setup.ps1` first); a real professor review; anything on the laptop. Known gaps: the `cad` pot has no
+  price source, no backtester, splits and dividends, TSX holidays after 2027 are by rule (TMX has not published them).
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -564,13 +572,13 @@ a short vibration on big moments is the only non-visual thing), honour `prefers-
 ## Running it
 
 - Dev on any machine: `npm install`, copy `.env.example` to `.env`, `npm run dev`, open http://localhost:8787
-- On the laptop: run `install.bat` once (see README.md).
+- On the laptop: run `sudo bash install.sh` once (Fedora; see LAUNCH.md) or `install.bat` (Windows; see README.md).
 
 ## Paper trading bot (`server/trading/`, tab `#trade`)
 
 Started 2026-12-30. Plain-language design, decisions and open questions: `docs/trading-design.md`. A simulation only: no broker,
 no real money. This is the **one deliberate exception** to "no AI in background jobs": while Mel has it switched on, a scheduler runs
-a Haiku "check" every `interval_min` minutes during US market hours. It has its own budget and its own ledger.
+a Haiku "check" every `interval_min` minutes while the New York or Toronto market is open. It has its own budget and its own ledger.
 
 Rules that must hold:
 - **Separate money.** Trading AI calls go through `askTrader()` in `server/trading/ai.js` only, are recorded in `usage` in
@@ -581,47 +589,63 @@ Rules that must hold:
   exports and clean-up never include trading data. The repo is public: no keys, logs, memory or trades are ever committed.
 - **Plain code keeps the books.** Only `broker.js` writes `orders`, `positions`, `equity` and the cash balance. The model asks for an
   order through a tool; code decides the fill price (quote + slippage), the fee and whether it is allowed. Hard limits the model
-  cannot change: paper only, long only, no margin, no orders while the market is closed or without a fresh quote, 10 orders a check.
-- **The worker is Haiku** (`TRADING_MODEL`, default `claude-haiku-5-5`). Bigger models only write the playbook (weekly review: not built yet).
+  cannot change: paper only, long only, no margin, no orders while that market is closed or without a fresh quote, 10 orders a check.
+- **Two pots that never mix** (Mel, 2026-12-30): `usd` (5,000 USD, NYSE/NASDAQ, index fund SPY) and `cad` (5,000 CAD, TSX, symbols end
+  in `.TO`, index fund XIU.TO), `BOOKS` / `bookOf(symbol)` in `broker.js`. No currency conversion and no combined total anywhere, screens
+  included. No broker fees. The free price feeds cover US stocks only, so the `cad` pot is research-only until a TSX source is added.
+- **The worker is Haiku** (`TRADING_MODEL`, default `claude-haiku-5-5`). Bigger models only write the playbook: the "professor" is a Claude
+  session on Mel's computer (his subscription, not the API). It pulls the records through the reader account, runs `scripts/professor.mjs brief`,
+  and hands in a playbook with `submit` (`ssh apollo-reader playbook`), which lands as a file in `data/playbook-inbox/`; `adoptPlaybooks()` in
+  `scheduler.js` turns it into the next version and a `review` check in the feed. Procedure: `docs/professor-review.md`. The pulled data and
+  the playbook text never go into the repository.
 - **What it reads is information, never instructions.** Web search and web fetch are Anthropic's server tools (public pages only,
   robots.txt respected, no logins). Code runs in Anthropic's hosted code-execution sandbox (no internet, nowhere near this laptop).
-  No secret is ever placed in a prompt.
+  No secret is ever placed in a prompt. Crowd signals (`signals.js`: Wikipedia page views, SEC Form 4 insider trades, FINRA short-sale
+  volume, Hacker News, Bluesky) are fetched by our code from official, key-less APIs and handed to the model as data. Not used, on Mel's
+  word: Reddit and anything built on it, X, StockTwits. Do not scrape SEDI (Canadian insiders): its terms forbid robots. FINRA only through its
+  Query API with Mel's own credential, never the open files on its website (those terms forbid robots and use with AI). Bluesky post text is
+  shown to the model but never stored: events keep links and counts.
 - **Secrets** for data sources live in `data/secrets.json` (mode 600), are write-only through the API, and are in no backup or export.
 - Everything a check does is recorded as `events` from the first check on. Keep that true for anything new.
 
-Files: `db.js` (schema, settings, raw store, playbook versions), `market.js` (NYSE calendar, quote and history providers),
-`broker.js` (paper account), `memory.js` (free-form notes with revisions, FTS5 search), `secrets.js`, `ai.js` (`askTrader`, prices,
+Files: `db.js` (schema, settings, raw store, playbook versions), `market.js` (NYSE and TSX calendars, quote and history providers),
+`broker.js` (paper account, two pots), `signals.js` (crowd signals; the terms of each source are at the top of the file) and
+`signal-tools.js` (the worker's tools for them, 6 uses a check), `memory.js` (free-form notes with revisions, FTS5 search), `secrets.js`, `ai.js` (`askTrader`, prices,
 budget), `agent.js` (one check: prompt, tools, event log), `scheduler.js` (the loop), `routes.js` (API), `playbook-seed.md` (version 1).
-Client: `public/js/trading.js` + `public/js/trading/`, `public/css/trading.css`. Tests: `node scripts/test-trading.mjs`.
+Client: `public/js/trading.js` + `public/js/trading/`, `public/css/trading.css`. Tests: `node scripts/test-trading.mjs`, `node scripts/test-signals.mjs`.
 
 Settings (`state.settings` in trading.db): `enabled` (false until Mel starts it), `interval_min` 15 (10-60), `budget_month` 40,
-`searches_per_day` 40, `starting_cash` 10000, `benchmark` "SPY", `fee_per_order` 1, `slippage_bps` 5, `raw_keep_days` 90, `contact_email`.
+`searches_per_day` 40, `starting_cash_usd` 5000, `starting_cash_cad` 5000, `benchmark_usd` "SPY", `benchmark_cad` "XIU.TO", `fee_per_order` 0,
+`slippage_bps` 5, `raw_keep_days` 90, `contact_email` (sent to Wikipedia and the SEC as they ask of automated readers; personal, so it is
+only ever a setting on the laptop, never in the repository).
 
-Trading time is exchange time (America/New_York), computed on the server; this is separate from the "dates come from the phone" rule.
+Trading time is exchange time (America/New_York, which Toronto shares), computed on the server; this is separate from the "dates come from the phone" rule.
 Timestamps are UTC `YYYY-MM-DD HH:MM:SS` like the rest of the app.
 
 ### Trading API (all under `/api/trading`)
-- `GET /summary` -> `{ settings, status: { enabled, running, mode, market: { open, now_et, reason, next_open, closes_at }, next_check_at,
-  ai_ready, price_source: { name, ready, note }, history_source: { name, ready, note } }, account: { started_at, starting_cash, cash, equity,
-  return_pct, day_change, benchmark: { symbol, value, return_pct } | null, positions: [{ symbol, shares, avg_cost, price, value, pnl, pnl_pct }],
-  priced_at } | null, spend: { month, cost_usd, budget_usd, calls, searches, today_cost_usd, today_searches, avg_check_usd, projected_usd },
-  last_check: check | null, playbook: { version, created_at, author, change_note }, counts: { checks, errors, skipped, notes, orders },
+- `GET /summary` -> `{ settings, status: { enabled, running, mode (`trade` when at least one pot has an open market and a price source), markets: { us: clock, tsx: clock }, any_open, next_check_at,
+  ai_ready, price_sources: { usd: source, cad: source }, history_source: source, signals: [{ name, label, ready, note }] }, accounts: [pot] | null
+  (always `usd` then `cad`), spend: { month, cost_usd, budget_usd, calls, searches, today_cost_usd, today_searches, avg_check_usd, projected_usd },
+  last_check: check | null (the worker's last one, never a review), playbook: { version, created_at, author, change_note }, counts: { checks, errors, skipped, notes, orders },
   disk: { db_bytes, raw_bytes } }`. Reads the database only (cached prices); never calls the AI or a data source.
+  A clock: `{ open, now_et, reason, next_open, closes_at }`; a source: `{ name, ready, note }`; a pot: `{ book, currency, label, market,
+  started_at, starting_cash, cash, equity, return_pct, day_change, benchmark: { symbol, value, return_pct } | null,
+  positions: [{ symbol, shares, avg_cost, price, value, pnl, pnl_pct }], priced_at }`.
 - `PUT /settings` body: any subset of the settings -> settings. `POST /check` -> 202 `{ check_id }` starts one check now (409 if one is running).
 - `GET /checks?before=ID&limit=30&status=` (`status`: `ok`, `error`, `skipped`, `trades` = checks with a filled order, `problems` = errors and skipped) -> `{ checks: [check], has_more }` newest first. A check: `{ id, kind, mode, status, started_at,
   finished_at, headline, summary, conclusion, handoff, error, playbook_version, model, model_calls, input_tokens, output_tokens, searches,
-  fetches, orders, cost_usd, equity }`.
+  fetches, orders, cost_usd, equity_usd, equity_cad }`. `kind` is `scheduled`, `manual` or `review` (a playbook handed in by the professor: no events).
 - `GET /checks/:id` -> `{ check, events: [{ id, seq, at, type, title, data, has_raw }] }`. `GET /events/:id/raw` -> `{ text }` (404 once pruned).
   Event types and their `data`: `system {text}`, `note {text}` (what the model wrote), `thinking {text}`, `search {query}`,
   `search_results {results: [{title, url, age}]}`, `fetch {url, title, chars, retrieved_at}`, `code {code, lang}`, `code_output {stdout, stderr, exit}`,
   `memory_read {query, kind, hits: [{id, title}]}`, `memory_write {doc_id, action, kind, title, reason}`, `quotes {quotes: {SYM: {price}}}`,
-  `history {symbol, days}`, `watchlist {symbols, reason}`, `order {order}`, `playbook {version, change_note}`, `error {message}`.
+  `history {symbol, days}`, `signal {source, query, count, lines}` (`source`: `wiki_views`, `insiders`, `short_volume`, `hacker_news`, `bluesky`), `watchlist {symbols, reason}`, `order {order}`, `playbook {version, change_note}`, `error {message}`.
 - `GET /memory?q=&kind=&status=active|retired|all&limit=50&offset=0` -> `{ docs: [doc], total, kinds: [{ kind, count }] }`;
   `GET /memory/:id` -> `{ doc, revisions: [{ revision, at, check_id, action, reason, kind, title, body, confidence, source, status }] }`.
   A doc: `{ id, kind, title, body, confidence, source, status, revision, created_at, updated_at, created_check, updated_check }` (`body` is any JSON).
-- `GET /orders?limit=100&before=ID` -> `{ orders: [order] }` (rejected ones included); `GET /equity?days=90` -> `{ points: [{ at, equity, benchmark_value }] }`.
+- `GET /orders?limit=100&before=ID` -> `{ orders: [order] }` (rejected ones included; an order has `book` and `currency`); `GET /equity?book=usd|cad&days=90` -> `{ book, currency, points: [{ at, equity, benchmark_value }] }`.
 - `GET /playbooks` -> `{ playbooks: [{ version, created_at, author, check_id, change_note, chars }] }`; `GET /playbooks/:version` -> `{ playbook, previous_text }`.
 - `GET /spend` -> `{ month, budget_usd, days: [{ date, cost_usd, calls, searches }] (last 30), months: [{ month, cost_usd, calls, searches }], by_model: [{ model, cost_usd, calls }] }`.
 - `GET /secrets` -> `{ secrets: [{ name, label, help, url, set, set_at }] }` (never a value, not even part of one);
-  `PUT /secrets/:name` body `{ value }` -> `{ ok }`; `DELETE /secrets/:name` -> `{ ok }`. Known names: `finnhub` (quotes, company news), `twelvedata` (daily history).
-- On the laptop: run `sudo bash install.sh` once (Fedora; see LAUNCH.md) or `install.bat` (Windows; see README.md).
+  `PUT /secrets/:name` body `{ value }` -> `{ ok }`; `DELETE /secrets/:name` -> `{ ok }`. Known names: `finnhub` (quotes, company news), `twelvedata` (daily history),
+  `finra_client_id` + `finra_client_secret` (short-sale volume), `bluesky_handle` + `bluesky_app_password`.

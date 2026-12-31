@@ -1,6 +1,7 @@
 # Read-only access to the laptop (for Claude sessions)
 
-Lets a session on Mel's computer read the app's data and logs. It cannot change anything on the laptop.
+Lets a session on Mel's computer read the app's data and logs. It cannot change anything on the laptop, with one
+narrow exception: handing in a new playbook for the paper trading bot (see "The one thing it can send").
 
 ## Using it
 
@@ -15,6 +16,15 @@ exists, `manifest.txt`. Open the databases with `node:sqlite` (`readOnly: true`)
 The data is personal and the repository is public: never copy any of it into the repository.
 
 Single requests: `ssh apollo-reader status`, `ssh apollo-reader "logs 3"`. Nothing else is accepted.
+
+## The one thing it can send
+
+`ssh apollo-reader playbook` takes a new playbook for the paper trading bot on standard input (use
+`node scripts/professor.mjs submit <file>`; the procedure is `docs/professor-review.md`). The export service only
+checks its form and size and leaves it as a text file in `data/playbook-inbox/`; the app adopts it as the next
+playbook version, keeps every earlier one and shows it in the Trade tab. It can change how the bot trades on paper
+and nothing else: no code, no settings, no keys, no app data. Laptops set up before this was added refuse the word
+until the setup script is run again.
 
 Do not sign in to the laptop as `mel` to look at things; use this.
 

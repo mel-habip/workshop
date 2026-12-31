@@ -3,7 +3,7 @@
 // app updates cannot change what it does.
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -11,7 +11,10 @@ const APP = process.env.WORKSHOP_DIR || '/opt/mels-workshop';
 const DATA = path.join(APP, 'data');
 const UNITS = ['mels-workshop', 'mels-workshop-update'];
 
-const request = readFileSync(0, 'utf8').trim();
+// The first line is the request word. Only 'playbook' may be followed by more text.
+const input = readFileSync(0, 'utf8');
+const request = input.split('\n', 1)[0].trim();
+const payload = input.includes('\n') ? input.slice(input.indexOf('\n') + 1) : '';
 
 function run(cmd, args) {
   try {
@@ -95,6 +98,24 @@ if (request === 'status') {
   }
 } else if (request === 'photos') {
   tar(['-cf', '-', '-C', DATA, ...(existsSync(path.join(DATA, 'photos')) ? ['photos'] : ['-T', '/dev/null'])]);
+} else if (request === 'playbook') {
+  // The one thing this service accepts: a new playbook for the paper trading bot. It is only left in an inbox folder;
+  // the app checks it and adopts it as a new version (server/trading/scheduler.js). Nothing else can be written.
+  const text = payload.replace(/\r\n/g, '\n').trim();
+  if (!/^Change note: .{20,}\n/.test(text) || text.length < 300 || text.length > 14000 || text.includes('\0')) {
+    send('Refused: send "Change note: ..." on the first line, a blank line, then the full playbook (300 to 14,000 characters).');
+    process.exit(1);
+  }
+  const inbox = path.join(DATA, 'playbook-inbox');
+  mkdirSync(inbox, { recursive: true, mode: 0o700 });
+  if (readdirSync(inbox).length >= 5) {
+    send('Refused: earlier playbooks are still waiting. Is the app running?');
+    process.exit(1);
+  }
+  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}.md`;
+  writeFileSync(path.join(inbox, `${name}.tmp`), text, { mode: 0o600 });
+  renameSync(path.join(inbox, `${name}.tmp`), path.join(inbox, name));
+  send(`Received (${text.length} characters). The app adopts it as the next playbook version within a minute.`);
 } else {
   send('Not allowed.');
 }
