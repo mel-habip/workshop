@@ -5,14 +5,17 @@
 //   Finnhub      live quotes        https://finnhub.io/docs/api/quote (60 calls a minute on the free plan)
 //   Twelve Data  daily history, and quotes when it is the only key saved
 //                https://twelvedata.com/docs/market-data (free plan: 8 credits a minute, 800 a day, 1 per symbol)
+//   Interactive Brokers  Toronto, live or 15 minutes delayed, through a gateway program on this computer (ibkr-source.js, ibkr.js). No key.
 //   Alpha Vantage  end-of-day prices for Toronto https://www.alphavantage.co/documentation/#daily (free: 25 lookups a day, 1 per symbol)
 //   fake         made-up prices for tests, only when the TRADING_FAKE_QUOTES=1 environment variable is set. With TRADING_FAKE_DAILY=1 as
 //                well, the Canadian pot runs on made-up end-of-day prices; move TRADING_FAKE_NOW forward to get the next day's.
-// A pot is priced 'live' or 'daily' (potPricing). Daily prices are fetched only by the evening run in daily.js; everything here
+// A pot is priced 'live', 'delayed' or 'daily' (potPricing). The Canadian pot is live or delayed while Interactive Brokers delivers that,
+// and otherwise daily. A check decides once and hands its answer (`pots`) to every later question, so it cannot change half-way. Daily prices are fetched only by the evening run in daily.js; everything here
 // reads them from the bars table.
 import { tdb, getState, setState, tradingSettings, tx } from './db.js';
 import { getSecret, listSecrets } from './secrets.js';
 import { BOOKS, SYMBOL_RE, bookOf } from './broker.js';
+import { ibkrData, ibkrQuote, ibkrHistory } from './ibkr-source.js';
 
 const pad = (n) => String(n).padStart(2, '0');
 const stamp = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
@@ -172,7 +175,7 @@ export function marketClocks(now = clockNow()) {
   return { us, tsx, any_open: us.open || tsx.open };
 }
 
-/** What each pot can do right now: { usd: { clock, source, can_trade }, cad: {...} }. With daily prices orders wait, so the hour does not matter. */
+/** What each pot can do right now: { usd: { clock, source, can_trade }, cad: {...} }. With daily prices orders wait for the next open, so the hour does not matter. */
 export function potMarkets(clocks = marketClocks()) {
   return Object.fromEntries(Object.entries(BOOKS).map(([book, { market }]) => {
     const source = priceSource(book);
@@ -191,6 +194,7 @@ export function lastCompletedDay(market, now = new Date()) {
 const PROVIDERS = {
   finnhub: { label: 'Finnhub', per_minute: 60 },
   twelvedata: { label: 'Twelve Data', per_minute: 8 },
+  ibkr: { label: 'Interactive Brokers', per_minute: Infinity }, // paced in ibkr.js
   alphavantage: { label: 'Alpha Vantage', per_minute: Infinity }, // its limits, a few a minute and 25 a day, are kept by daily.js
 };
 const LABELS = Object.fromEntries(Object.entries(PROVIDERS).map(([name, p]) => [name, p.label]));
@@ -237,8 +241,11 @@ export function dailySource(book) {
   if (fakeOn()) return book === 'cad' && process.env.TRADING_FAKE_DAILY === '1' ? 'fake' : null;
   return (DAILY_SOURCES[book] ?? []).find((name) => getSecret(name)) ?? null;
 }
-/** How a pot is priced: 'daily' when it has an end-of-day source and no live source has ever worked for its market, else 'live'. */
+// Interactive Brokers comes first for Toronto while it delivers: 'live', 'delayed' or null.
+const brokerData = (book) => (book === 'cad' && !fakeOn() ? ibkrData() : null);
+/** How a pot is priced: as Interactive Brokers delivers, else 'daily' when it has an end-of-day source and no live source has ever worked for its market, else 'live'. */
 export function potPricing(book) {
+  if (brokerData(book)) return brokerData(book);
   if (!dailySource(book)) return 'live';
   return !fakeOn() && SOURCES.quotes[book].some((name) => getSecret(name) && lastOutcome('quotes', book, name)?.ok) ? 'live' : 'daily';
 }
@@ -258,6 +265,9 @@ function dailySourceOut(name) {
 }
 
 export function priceSource(book = 'usd') {
+  const data = brokerData(book);
+  if (data) return { name: 'ibkr', ready: true, pricing: data, note: data === 'live' ? 'Live Toronto prices come from Interactive Brokers.'
+    : 'Toronto prices come from Interactive Brokers about 15 minutes late, so a Canadian order fills at the price from when it was placed, once that price arrives.' };
   const pricing = potPricing(book);
   if (pricing === 'daily') return { ...dailySourceOut(dailySource(book)), pricing };
   const { name, last, ready } = choose('quotes', book);
@@ -273,6 +283,7 @@ export function priceSource(book = 'usd') {
   return { name, ready, note, pricing };
 }
 export function historySource(book = 'usd') {
+  if (brokerData(book)) return { name: 'ibkr', ready: true, note: 'Toronto price history comes from Interactive Brokers.' };
   if (potPricing(book) === 'daily') return dailySourceOut(dailySource(book));
   const { name, last, ready } = choose('history', book);
   let note;
@@ -342,6 +353,7 @@ const QUOTE_FETCHERS = {
     // timestamp is when the day's bar opened; last_quote_at is the latest minute, which is what freshness needs.
     return toQuote('twelvedata', symbol, Number(q?.close), Number(q?.previous_close), Number(q?.last_quote_at ?? q?.timestamp));
   },
+  ibkr: ibkrQuote,
   async fake(symbol) {
     return fakeQuote(symbol, new Date());
   },
@@ -397,10 +409,13 @@ export function lastCloses(book = 'cad') {
 
 const MAX_SYMBOLS = 40;
 const CONCURRENCY = 4;
-
-/** Latest prices, each pot from its own source. A symbol that fails lands in `errors`; it only throws when there is no source at all. */
-export async function getQuotes(symbols) {
-  if (Object.keys(BOOKS).every((book) => potPricing(book) === 'live' && !choose('quotes', book).name)) throw new Error(priceSource('usd').note);
+/**
+ * Latest prices, each pot from its own source. A symbol that fails lands in `errors`; it only throws when there is no source at all.
+ * `pots` (from potMarkets) fixes which source each pot uses. `budget`: { left }, how many more lookups at Interactive Brokers are allowed.
+ */
+export async function getQuotes(symbols, { pots = null, budget = null } = {}) {
+  const via = Object.fromEntries(Object.keys(BOOKS).map((book) => [book, pots?.[book]?.source ?? priceSource(book)]));
+  if (Object.values(via).every((s) => s.pricing === 'live' && !s.name)) throw new Error(via.usd.note);
   const quotes = {};
   const errors = {};
   const wanted = Object.fromEntries(Object.keys(BOOKS).map((book) => [book, []]));
@@ -415,7 +430,7 @@ export async function getQuotes(symbols) {
   // One pot after the other, US first: trouble with Toronto symbols must not cost the US ones their prices.
   for (const [book, list] of Object.entries(wanted)) {
     if (!list.length) continue;
-    if (potPricing(book) === 'daily') { // no lookup: the evening run fetches these
+    if (via[book].pricing === 'daily') { // no lookup: the evening run fetches these
       const closes = lastCloses(book);
       for (const symbol of list) {
         if (closes[symbol]) quotes[symbol] = closes[symbol];
@@ -423,7 +438,8 @@ export async function getQuotes(symbols) {
       }
       continue;
     }
-    const { name, attempt } = choose('quotes', book);
+    const broker = via[book].name === 'ibkr';
+    const { name, attempt } = broker ? { name: 'ibkr', attempt: true } : choose('quotes', book);
     if (!attempt) {
       for (const symbol of list) errors[symbol] = priceSource(book).note;
       continue;
@@ -435,6 +451,7 @@ export async function getQuotes(symbols) {
       while (queue.length) {
         const symbol = queue.shift();
         if (stopped[name]) { errors[symbol] = stopped[name]; continue; }
+        if (broker && budget && budget.left-- <= 0) { errors[symbol] = 'Too many prices were asked for in this check.'; continue; }
         try {
           quotes[symbol] = await QUOTE_FETCHERS[name](symbol);
           found = true;
@@ -446,7 +463,13 @@ export async function getQuotes(symbols) {
         }
       }
     };
-    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+    await Promise.all(Array.from({ length: broker ? 2 * CONCURRENCY : CONCURRENCY }, worker));
+    if (broker) {
+      // The last evening's close, marked as such, is better than nothing for the books.
+      const closes = dailySource(book) ? lastCloses(book) : {};
+      for (const symbol of list) if (!quotes[symbol] && closes[symbol]) { quotes[symbol] = closes[symbol]; delete errors[symbol]; }
+      continue;
+    }
     if (found) worked.add(name);
     if (found || refused) noteOutcome('quotes', book, name, list, found);
     if (!found && refused && !choose('quotes', book).ready) for (const symbol of list) errors[symbol] = priceSource(book).note;
@@ -456,11 +479,15 @@ export async function getQuotes(symbols) {
   return { quotes, errors };
 }
 
-/** The last price seen for each symbol, from the database: in a daily pot its last close. Test prices never show up outside test mode. */
+/** The last price seen for each symbol, from the database: in a daily pot its last close, in a delayed one whichever is newer. Test prices never show up outside test mode. */
 export function cachedQuotes() {
   const daily = Object.keys(BOOKS).filter((book) => potPricing(book) === 'daily');
   const live = Object.entries(getState('quotes', {})).filter(([symbol, q]) => (q.source === 'fake') === fakeOn() && !daily.includes(bookOf(symbol)));
-  return Object.assign(Object.fromEntries(live), ...daily.map(lastCloses));
+  const out = Object.assign(Object.fromEntries(live), ...daily.map(lastCloses));
+  if (brokerData('cad') && dailySource('cad')) {
+    for (const [symbol, close] of Object.entries(lastCloses('cad'))) if (!(out[symbol]?.at >= close.at)) out[symbol] = close;
+  }
+  return out;
 }
 
 // ---------- daily history ----------
@@ -469,23 +496,30 @@ const YEAR = 252; // trading days
 const MIN_FETCH = 260;
 const RETRY_MS = 60 * 60 * 1000;
 
-/** Daily closes plus ready-made numbers. `warning` is set when a refresh failed and older cached prices are returned. */
-export async function getHistory(symbol, days = MIN_FETCH) {
+/** Daily closes plus ready-made numbers. `warning` is set when a refresh failed and older cached prices are returned. `pots`: see getQuotes. */
+export async function getHistory(symbol, days = MIN_FETCH, { pots = null } = {}) {
   const sym = String(symbol ?? '').trim().toUpperCase();
   if (!SYMBOL_RE.test(sym)) throw new Error('That is not a valid ticker symbol.');
   const want = Math.min(5000, Math.max(1, Math.trunc(Number(days)) || MIN_FETCH));
   const book = bookOf(sym);
-  if (potPricing(book) === 'daily') {
+  const via = pots?.[book]?.source ?? priceSource(book);
+  const evening = (warning = null) => {
     const name = dailySource(book);
-    const stored = readBars(sym, barSource(name));
-    if (!stored.length) throw new Error(noDailyYet(sym));
-    return { symbol: sym, source: name, bars: stored.slice(-want), stats: computeStats(stored), warning: null };
+    const stored = name ? readBars(sym, barSource(name)) : [];
+    return stored.length ? { symbol: sym, source: name, bars: stored.slice(-want), stats: computeStats(stored), warning } : null;
+  };
+  if (via.pricing === 'daily') {
+    const out = evening();
+    if (!out) throw new Error(noDailyYet(sym));
+    return out;
   }
-  const source = choose('history', book);
+  const broker = via.name === 'ibkr';
+  const source = broker ? { name: 'ibkr', attempt: true } : choose('history', book);
   if (!source.attempt) throw new Error(historySource(book).note);
 
   const wanted = Math.max(want, MIN_FETCH);
-  const metaKey = `bars:${sym}`;
+  const table = broker ? 'ibkr_bars' : 'bars'; // apart, so that neither wipes the other's
+  const metaKey = `${table}:${sym}`;
   const meta = getState(metaKey);
   let bars = readBars(sym, source.name);
   let warning = null;
@@ -496,24 +530,26 @@ export async function getHistory(symbol, days = MIN_FETCH) {
   if (!(deepEnough && upToDate) && !askedRecently) {
     try {
       bars = await HISTORY_FETCHERS[source.name](sym, wanted, lastCompletedDay(marketOf(sym)));
-      noteOutcome('history', book, source.name, [sym], true);
+      if (!broker) noteOutcome('history', book, source.name, [sym], true);
       // Replace everything: after a stock split the older closes change too.
       tx(() => {
-        tdb.prepare('DELETE FROM bars WHERE symbol = ?').run(sym);
-        const insert = tdb.prepare('INSERT INTO bars (symbol, date, close, source) VALUES (?, ?, ?, ?)');
+        tdb.prepare(`DELETE FROM ${table} WHERE symbol = ?`).run(sym);
+        const insert = tdb.prepare(`INSERT INTO ${table} (symbol, date, close, source) VALUES (?, ?, ?, ?)`);
         for (const b of bars) insert.run(sym, b.date, b.close, source.name);
         setState(metaKey, { source: source.name, days: wanted, fetched_ms: Date.now() });
       });
     } catch (err) {
-      if (err.no_data) noteOutcome('history', book, source.name, [sym], false);
-      if (!bars.length) throw err.no_data && !choose('history', book).ready ? new Error(historySource(book).note) : err;
+      if (err.no_data && !broker) noteOutcome('history', book, source.name, [sym], false);
+      const other = !bars.length && broker && evening(`${err.message} These are end-of-day prices from ${LABELS[dailySource(book)]}.`);
+      if (other) return other;
+      if (!bars.length) throw err.no_data && !broker && !choose('history', book).ready ? new Error(historySource(book).note) : err;
       warning = `${err.message} These are saved prices up to ${bars.at(-1).date}.`;
     }
   }
   return { symbol: sym, source: source.name, bars: bars.slice(-want), stats: computeStats(bars), warning };
 }
 
-const readBars = (symbol, source) => tdb.prepare('SELECT date, close FROM bars WHERE symbol = ? AND source = ? ORDER BY date').all(symbol, source).map((r) => ({ ...r }));
+const readBars = (symbol, source) => tdb.prepare(`SELECT date, close FROM ${source === 'ibkr' ? 'ibkr_bars' : 'bars'} WHERE symbol = ? AND source = ? ORDER BY date`).all(symbol, source).map((r) => ({ ...r }));
 
 // Each returns [{ date, close }], oldest first, up to and including `last` (the newest finished trading day).
 const HISTORY_FETCHERS = {
@@ -528,6 +564,7 @@ const HISTORY_FETCHERS = {
     if (!bars.length) throw problem(`Twelve Data has no price history for ${symbol}.`, { no_data: true });
     return bars;
   },
+  ibkr: ibkrHistory,
   async fake(symbol, days, last) {
     return fakeCloses(symbol, last).slice(-days);
   },

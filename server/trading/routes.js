@@ -6,6 +6,7 @@ import { signalSources } from './signals.js';
 import { marketClocks, potMarkets, potPricing, historySource, cachedQuotes } from './market.js';
 import { BOOKS, bookOf, orderOut, pendingOrders, getAccount, valuation } from './broker.js';
 import { dailyStatus, potWarnings } from './daily.js';
+import { ibkrStatus } from './ibkr-source.js';
 import { getDoc, searchDocs, kindCounts } from './memory.js';
 import { holdingsOut, holdingsCount, saveHolding, changeHolding, deleteHolding, clearHoldings, importHoldings } from './holdings.js';
 import { listSecrets, setSecret, deleteSecret } from './secrets.js';
@@ -82,6 +83,7 @@ async function summary() {
       price_sources: { usd: pots.usd.source, cad: pots.cad.source },
       history_source: historySource(),
       daily: dailyStatus(),
+      ibkr: ibkrStatus(),
       signals: signalSources().map(({ name, label, ready, note }) => ({ name, label, ready, note })),
     },
     accounts: accountsOut(),

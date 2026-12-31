@@ -1,8 +1,10 @@
 // The paper account. Plain code, no AI and no network: this is the only module that writes orders, positions, equity
 // and the cash balance, so the model can ask for a trade but never edit its own results.
 // The fill price always comes from the caller's quote (made slightly worse by slippage), never from the model.
-// A pot is priced 'live' (an order fills or is rejected at once) or 'daily' (end-of-day prices: an order waits as pending and
-// fills at the opening price of the next session that starts after it was placed, a price nobody could know when placing it).
+// A pot is priced in one of three ways. 'live': an order fills or is rejected at once. 'daily' (end-of-day prices): it waits as pending
+// and fills at the opening price of the next session that starts after it was placed. 'delayed' (prices that arrive about 15 minutes
+// late): it waits and fills at the first price that is stamped at or after the moment it was placed. Either way it is a price nobody
+// could know when placing the order, so old prices can never be traded on with fresher news.
 import { tdb, getState, setState, tradingSettings, tx } from './db.js';
 
 const MAX_ORDERS_PER_CHECK = 10;
@@ -65,7 +67,7 @@ export const getOrder = (id) => {
   const row = tdb.prepare('SELECT * FROM orders WHERE id = ?').get(id);
   return row ? orderOut(row) : null;
 };
-/** Orders waiting for an opening price, oldest first; of one pot, or of all. */
+/** Orders waiting for a price, oldest first; of one pot, or of all. */
 export const pendingOrders = (book = null) => tdb.prepare(`SELECT * FROM orders WHERE status = 'pending' AND (? IS NULL OR book = ?) ORDER BY id`).all(book, book).map(orderOut);
 const reservedCash = (book) => tdb.prepare(`SELECT COALESCE(SUM(reserved_cash), 0) AS n FROM orders WHERE status = 'pending' AND book = ?`).get(book).n;
 const pendingSells = (symbol) => tdb.prepare(`SELECT COALESCE(SUM(shares), 0) AS n FROM orders WHERE status = 'pending' AND side = 'sell' AND symbol = ?`).get(symbol).n;
@@ -74,8 +76,8 @@ export const sellableShares = (symbol) => round((tdb.prepare('SELECT shares FROM
 
 /**
  * Takes one order and saves it whatever happens. Returns the saved row, with its currency.
- * With live prices `quote` is the current price and the order is filled or rejected. With pricing 'daily' it is the last close,
- * used only to reserve cash, and the order is pending or rejected. `hold`: a reason why this symbol takes no orders now.
+ * With live prices `quote` is the current price and the order is filled or rejected. With pricing 'daily' (the last close) or 'delayed'
+ * (the newest delayed price) it is used only to reserve cash, and the order is pending or rejected. `hold`: why this symbol takes no orders now.
  */
 export function placeOrder({ check_id = null, symbol, side, shares, dollars, thesis, exit_plan, confidence, quote, market_open, pricing = 'live', hold = '', now = new Date() }) {
   const at = stamp(now);
@@ -89,17 +91,17 @@ export function placeOrder({ check_id = null, symbol, side, shares, dollars, the
     shares: isNum(shares) && shares > 0 ? floorShares(shares) : 0,
     quote_price: isNum(quote?.price) ? quote.price : null,
     quote_at: typeof quote?.at === 'string' ? quote.at : null,
-    price: null, fee: 0, amount: 0, realized_pnl: null, reject_reason: '', reserved_cash: 0,
+    price: null, fee: 0, amount: 0, realized_pnl: null, reject_reason: '', reserved_cash: 0, pricing,
     thesis: text(thesis),
     exit_plan: text(exit_plan),
     confidence: isNum(confidence) ? Math.min(1, Math.max(0, confidence)) : null,
   };
   return tx(() => {
-    const daily = pricing === 'daily';
-    const reject_reason = checkOrder(order) || (daily ? queue(order, { shares, dollars, hold }) : fill(order, { shares, dollars, market_open, now }));
+    const waits = pricing !== 'live';
+    const reject_reason = checkOrder(order) || (waits ? queue(order, { shares, dollars, hold, market_open }) : fill(order, { shares, dollars, market_open, now, quote }));
     // A rejected order moved nothing, whatever had been worked out before the rule that stopped it.
     if (reject_reason) Object.assign(order, { reject_reason, price: null, fee: 0, amount: 0, realized_pnl: null, reserved_cash: 0 });
-    order.status = reject_reason ? 'rejected' : daily ? 'pending' : 'filled';
+    order.status = reject_reason ? 'rejected' : waits ? 'pending' : 'filled';
     const keys = Object.keys(order);
     const { lastInsertRowid } = tdb.prepare(`INSERT INTO orders (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...Object.values(order));
     return getOrder(lastInsertRowid);
@@ -134,11 +136,12 @@ function slipped(order) {
 }
 
 // Live prices: fills now, or says why not.
-function fill(order, { shares, dollars, market_open, now }) {
+function fill(order, { shares, dollars, market_open, now, quote }) {
   const { symbol } = order;
   if (!market_open) return `The market for ${BOOKS[order.book].label} is closed.`;
   if (order.quote_price === null) return `There is no price for ${symbol}.`;
   if (order.quote_price <= 0) return `The price for ${symbol} is not usable.`;
+  if (quote.delayed || quote.end_of_day) return `The newest price for ${symbol} is not a live one, so nothing can be filled with it.`;
   const age = (now.getTime() - fromStamp(order.quote_at)) / 60000;
   if (!Number.isFinite(age) || age < -MAX_CLOCK_SKEW_MIN) return `The time of the ${symbol} price is not usable.`;
   if (age > MAX_QUOTE_AGE_MIN) return `The price for ${symbol} is more than ${MAX_QUOTE_AGE_MIN} minutes old.`;
@@ -150,11 +153,13 @@ function fill(order, { shares, dollars, market_open, now }) {
   return setShares(order, { shares, dollars }, price) || coverSell(order) || execute(order, price, reservedCash(order.book));
 }
 
-// End-of-day prices: checks that the pot can carry the order and reserves the cash. Nothing moves until settlePending().
-function queue(order, { shares, dollars, hold }) {
+// End-of-day and delayed prices: checks that the pot can carry the order and reserves the cash. Nothing moves until it is settled.
+function queue(order, { shares, dollars, hold, market_open }) {
   const { symbol, side } = order;
+  const delayed = order.pricing === 'delayed';
+  if (delayed && !market_open) return `The market for ${BOOKS[order.book].label} is closed.`;
   if (hold) return hold;
-  if (!(order.quote_price > 0)) return `There is no closing price for ${symbol} yet. Add it to the watchlist; prices arrive this evening.`;
+  if (!(order.quote_price > 0)) return delayed ? `There is no price for ${symbol}.` : `There is no closing price for ${symbol} yet. Add it to the watchlist; prices arrive this evening.`;
   const buy = side === 'buy';
   const estimate = order.quote_price * (buy ? RESERVE : 1);
   const reason = checkReasons(order) || setShares(order, { shares, dollars }, estimate) || coverSell(order);
@@ -238,13 +243,29 @@ export function settlePending(id, { open, opens_at }, check_id = null) {
     const order = getPending(id);
     // The one rule that keeps the bot honest: never a price from a session that had already started.
     if (!(opens_at.getTime() > fromStamp(order.placed_at))) throw new Error('A waiting order can only fill in a session that starts after it was placed.');
-    Object.assign(order, { at: stamp(opens_at), quote_price: open, quote_at: stamp(opens_at), reserved_cash: 0, settled_check: check_id });
-    const reason = open > 0 ? execute(order, slipped(order)) : `The opening price for ${order.symbol} is not usable.`;
-    if (reason) Object.assign(order, { status: 'rejected', reject_reason: reason, price: null, fee: 0, amount: 0, realized_pnl: null });
-    else order.status = 'filled';
-    return savePending(order);
+    return settleAt(order, open, stamp(opens_at), check_id);
   });
 }
+/** The same for an order that waits for a delayed price. `quote`: { price, at }, where `at` is when that price was the market's price. */
+export function settleDelayed(id, quote, check_id = null) {
+  return tx(() => {
+    const order = getPending(id);
+    if (order.pricing !== 'delayed') throw new Error(`Order #${id} does not wait for a delayed price.`);
+    // The same rule: never a price from before the order.
+    if (!(fromStamp(quote.at) >= fromStamp(order.placed_at))) throw new Error('A waiting order can only fill at a price from after it was placed.');
+    // Other orders keep what is reserved for them; this one may use its own reserve and whatever is free.
+    return settleAt(order, quote.price, quote.at, check_id, reservedCash(order.book) - order.reserved_cash);
+  });
+}
+function settleAt(order, quote_price, at, check_id, reserved = 0) {
+  Object.assign(order, { at, quote_price, quote_at: at, reserved_cash: 0, settled_check: check_id });
+  const reason = quote_price > 0 ? execute(order, slipped(order), reserved) : `The price for ${order.symbol} is not usable.`;
+  if (reason) Object.assign(order, { status: 'rejected', reject_reason: reason, price: null, fee: 0, amount: 0, realized_pnl: null });
+  else order.status = 'filled';
+  return savePending(order);
+}
+/** An order that got no delayed price by the close goes on under the end-of-day rule: it fills at the next session's opening price. */
+export const rollToDaily = (id) => tx(() => savePending({ ...getPending(id), pricing: 'daily' }));
 
 /** Withdraws a waiting order and frees what it reserved. Throws when it is not waiting any more. */
 export function cancelPending(id, reason, { check_id = null, now = new Date() } = {}) {

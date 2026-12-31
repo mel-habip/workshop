@@ -56,7 +56,7 @@ export async function render(body, [asked] = []) {
 /** What happened to the order, as HTML lines. */
 function outcome(o, book) {
   const line = (text, cls = 'muted') => `<p class="small t-wrap ${cls}">${esc(text)}</p>`;
-  if (o.status === 'pending') return line(`Waiting for the next opening price.${o.reserved_cash ? ` ${cash(o.reserved_cash, book)} is reserved.` : ''}`);
+  if (o.status === 'pending') return line(`Waiting for ${o.pricing === 'delayed' ? 'the price from when it was placed, which arrives about 15 minutes later' : 'the next opening price'}.${o.reserved_cash ? ` ${cash(o.reserved_cash, book)} is reserved.` : ''}`);
   const placed = o.settled_check ? `Placed ${when(o.placed_at)}` : '';
   if (o.status === 'rejected') return `${placed ? line(`${placed}.`) : ''}${line(`Rejected: ${o.reject_reason}`, 't-warn')}`;
   if (o.status === 'cancelled') return `${line(`${placed}.`)}${line(`Cancelled: ${o.cancel_reason}`, 't-warn')}`;
@@ -64,7 +64,7 @@ function outcome(o, book) {
     o.fee ? `<span class="muted">Fee ${esc(cash(o.fee, book))}</span>` : '',
     o.realized_pnl != null ? `<span class="${tone(o.realized_pnl)}">${o.realized_pnl >= 0 ? 'Made' : 'Lost'} ${esc(cash(Math.abs(o.realized_pnl), book))} on this sale</span>` : '',
   ].filter(Boolean).join(' · ');
-  return `${placed ? line(`${placed}. Filled at the opening price, ${when(o.at)}.`) : ''}${money ? `<p class="small num">${money}</p>` : ''}`;
+  return `${placed ? line(`${placed}. Filled at the ${o.pricing === 'delayed' ? 'price of' : 'opening price,'} ${when(o.at)}.`) : ''}${money ? `<p class="small num">${money}</p>` : ''}`;
 }
 
 function card(o) {

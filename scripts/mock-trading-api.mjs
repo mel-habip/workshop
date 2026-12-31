@@ -2,6 +2,7 @@
 // Usage: node scripts/mock-trading-api.mjs [port]   (default 8799). Nothing is stored; restart to reset.
 // By default the Canadian pot has no price source. MOCK_CAD=1 gives it one (with holdings and orders);
 // MOCK_DAILY=1 runs it on end-of-day prices, with waiting orders and evening runs (add MOCK_WARN=1 for a suspicious price);
+// MOCK_IBKR=live|delayed|none shows Interactive Brokers connected with that kind of prices (delayed: with a waiting order);
 // MOCK_HOLIDAY=1 closes Toronto while the US market is open; MOCK_NEW=1 has no account yet.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -16,7 +17,9 @@ const ts = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString().sli
 const round = (n, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
 
 const DAILY = process.env.MOCK_DAILY === '1';
-const CAD = process.env.MOCK_CAD === '1' || DAILY;
+const IBKR = process.env.MOCK_IBKR ?? '';
+const DELAYED = IBKR === 'delayed';
+const CAD = process.env.MOCK_CAD === '1' || DAILY || DELAYED || IBKR === 'live';
 const CLOSE_DAY = ts(1440).slice(0, 10);
 const WARN = 'The price of ENB.TO went from $62.10 (2026-12-29) to $31.02 (2026-12-30). A stock split or bad data is suspected, so the last trusted price is kept and waiting orders for it do not fill.';
 const settings = { enabled: false, interval_min: 15, budget_month: 40, searches_per_day: 40, starting_cash_usd: 5000, starting_cash_cad: 5000, benchmark_usd: 'SPY', benchmark_cad: 'XIU.TO', fee_per_order: 0, slippage_bps: 5, raw_keep_days: 90, contact_email: '' };
@@ -41,7 +44,12 @@ if (DAILY) {
     { ...wait, id: 8, check_id: 30, at: ts(1400), placed_at: ts(1720), symbol: 'BNS.TO', side: 'buy', shares: 60, status: 'rejected', reject_reason: 'This would cost $5120.40 CAD, but there is only $4546.40 CAD in cash in that pot. The two pots cannot lend to each other.', settled_check: 42 },
   );
 }
+if (DELAYED && !DAILY) {
+  Object.assign(orders[0], { pricing: 'delayed', placed_at: ts(168), settled_check: 41 });
+  orders.unshift({ id: 8, check_id: 43, at: ts(8), symbol: 'SHOP.TO', side: 'buy', shares: 3, price: null, fee: 0, amount: 0, realized_pnl: null, reject_reason: '', confidence: 0.5, thesis: 'Two sources report strong holiday orders.', exit_plan: 'Sell if the quarter disappoints.', status: 'pending', pricing: 'delayed', reserved_cash: 471.24 });
+}
 for (const o of orders) {
+  o.pricing ??= DAILY && o.symbol.endsWith('.TO') ? 'daily' : 'live';
   o.placed_at ??= o.at;
   o.cancel_reason ??= '';
   o.reserved_cash ??= 0;
@@ -246,6 +254,7 @@ function accounts() {
     pot('cad', CAD ? {
       cash: 4546.4, equity: 5009.4, return_pct: 0.19, day_change: -3.1, priced_at: DAILY ? CLOSE_DAY : ts(9),
       ...(DAILY ? { pricing: 'daily', pending: orders.filter((o) => o.status === 'pending'), reserved_cash: 471.24, warnings: process.env.MOCK_WARN === '1' ? [WARN] : [] } : {}),
+      ...(DELAYED ? { pricing: 'delayed', priced_at: ts(17), pending: orders.filter((o) => o.status === 'pending'), reserved_cash: 471.24 } : {}),
       benchmark: { symbol: settings.benchmark_cad, value: 5040.5, return_pct: 0.81 },
       positions: [{ symbol: 'SHOP.TO', shares: 3, avg_cost: 151.2, price: 154.33, value: 463, pnl: 9.4, pnl_pct: 2.07 }],
     } : { cash: 5000, equity: 5000, return_pct: 0, day_change: null, priced_at: null, benchmark: null, positions: [] }),
@@ -256,6 +265,11 @@ function summary() {
   const price = { name: 'Finnhub', ready: secrets[0].set || CAD, note: secrets[0].set || CAD ? '' : 'Add a free Finnhub key.' };
   price.pricing = 'live';
   const cad = DAILY ? { name: 'alphavantage', ready: true, pricing: 'daily', note: 'Toronto closing prices come from Alpha Vantage every evening, so Canadian orders wait and fill at the next opening price.' } : { pricing: 'live', name: CAD ? 'Test TSX feed' : '', ready: CAD, note: CAD ? '' : 'The free price services do not cover the Toronto exchange.' };
+  if (DELAYED || IBKR === 'live') Object.assign(cad, { name: 'ibkr', ready: true, pricing: IBKR, note: DELAYED ? 'Toronto prices come from Interactive Brokers about 15 minutes late, so a Canadian order fills at the price from when it was placed, once that price arrives.' : 'Live Toronto prices come from Interactive Brokers.' });
+  const ibkr = {
+    connected: Boolean(IBKR), port: 4002, data: DELAYED || IBKR === 'live' ? IBKR : 'none', last_ok_at: DELAYED || IBKR === 'live' ? ts(2) : null,
+    note: DELAYED ? 'Connected. Toronto prices arrive about 15 minutes late.' : IBKR === 'live' ? 'Connected, with live Toronto prices.' : IBKR ? 'Connected, but there are no Toronto prices. Interactive Brokers sends no prices while the same user is logged in somewhere else (the phone app or a computer). They come back after logging out there.' : 'Interactive Brokers is not connected. Until it is, the Canadian pot does without it.',
+  };
   const email = Boolean(settings.contact_email);
   const signal = (name, label, ready, missing) => ({ name, label, ready, note: ready ? 'Ready.' : missing });
   const saved = (...names) => names.every((n) => secrets.find((x) => x.name === n).set);
@@ -268,6 +282,7 @@ function summary() {
       markets: { us: clockOf(false), tsx: clockOf(holiday) }, any_open: process.env.MOCK_CLOSED !== '1',
       next_check_at: settings.enabled ? ts(-6) : null, ai_ready: true, price_sources: { usd: price, cad }, history_source: { name: 'Twelve Data', ready: true, note: '' },
       daily: DAILY ? { last_run_at: ts(1100), last_bar_date: CLOSE_DAY, used_today: 14, budget_per_day: 22 } : null,
+      ibkr,
       signals: [
         signal('wikipedia', 'Wikipedia page views', email, 'Needs the contact email in the Trade settings.'),
         signal('sec_insiders', 'SEC insider trades', email, 'Needs the contact email in the Trade settings.'),

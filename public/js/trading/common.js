@@ -104,17 +104,17 @@ export async function load(body, path, retry) {
 
 export const STATUS_WORD = { ok: 'Done', error: 'Error', skipped: 'Skipped', running: 'Running' };
 export const dot = (status) => `<i class="t-dot ${esc(STATUS_WORD[status] ? status : 'skipped')}" role="img" aria-label="${esc(STATUS_WORD[status] ?? status)}"></i>`;
-export const headlineOf = (c) => (isDaily(c) ? c.headline.replace(/^Toronto close: /, '') : c.headline) || (c.status === 'running' ? 'Checking now...'
+export const headlineOf = (c) => (isDaily(c) ? c.headline.replace(/^Toronto (close|orders): /, '') : c.headline) || (c.status === 'running' ? 'Checking now...'
   : c.status === 'error' ? 'This check failed' : c.status === 'skipped' ? 'Check skipped' : 'No headline');
 
 // A 'review' is the professor handing in a playbook: no steps of its own, so it opens the version it wrote.
 export const isReview = (c) => c.kind === 'review';
 export const checkHref = (c) => (isReview(c) && c.status === 'ok' && c.playbook_version
   ? `#trade/playbook/${encodeURIComponent(c.playbook_version)}` : `#trade/check/${encodeURIComponent(c.id)}`);
-// A 'daily' check is the evening bookkeeping with Toronto closing prices: plain code, no AI.
+// A 'daily' check is bookkeeping for the Canadian pot, in the evening or when a waiting order got its price: plain code, no AI.
 export const isDaily = (c) => c.kind === 'daily';
 /** The small tag for checks that are not the worker's own, with a space after it, or ''. */
-export const kindTag = (c) => (isReview(c) ? '<span class="t-tag prof">Professor</span> ' : isDaily(c) ? '<span class="t-tag daily">Toronto close</span> ' : '');
+export const kindTag = (c) => (isReview(c) ? '<span class="t-tag prof">Professor</span> ' : isDaily(c) ? `<span class="t-tag daily">${/^Toronto orders/.test(c.headline) ? 'Toronto orders' : 'Toronto close'}</span> ` : '');
 
 /** Author of a playbook version in plain words. */
 export function authorName(author) {

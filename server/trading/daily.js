@@ -3,6 +3,8 @@
 //   When      hourly from 18:00 to 23:00 New York time on a trading day, then once from 08:30 the next morning for whatever is missing
 //   Limits    the free source allows 25 lookups a day: at most 22 are used, 13 seconds apart, counted per New York day
 //   Fills     at the opening price of the first session that starts after the order was placed, so never at a price already seen
+//   Delayed   while Interactive Brokers prices the pot during the day (delayed.js) this run goes on: it keeps the end-of-day prices fresh for
+//             when that connection is gone, and fills the orders that follow the end-of-day rule. Without a key for the source it stops.
 //   Jumps     a price more than 40% away from the last one is not trusted (a split, or bad data): nothing is filled or revalued with it
 import { tdb, getState, setState, tradingSettings, tx, logEvent } from './db.js';
 import { clockNow, toEt, isTradingDay, stepTradingDay, lastCompletedDay, sessionOpen, sessionClose, dailySource, potPricing, fetchDailyBars, barSource, lastCloses, keySetAt, setDailyProblem } from './market.js';
@@ -36,7 +38,7 @@ export function dailySlot(now = clockNow()) {
 let running = false;
 /** Called often by the scheduler: starts the run that is due, at most once per try. Returns its promise, or null. */
 export function dailyTick({ now = clockNow(), wait } = {}) {
-  if (running || !tradingSettings().enabled || potPricing(BOOK) !== 'daily') return null;
+  if (running || !tradingSettings().enabled || !dailySource(BOOK)) return null;
   const slot = dailySlot(now);
   if (!slot || dailyState().last_slot === slot.key) return null;
   setState('daily', { ...dailyState(), last_slot: slot.key });
@@ -151,7 +153,7 @@ export function screenBars(bars, before = null) {
 const suspectText = (symbol, s) => `The price of ${symbol} went from ${dollars(s.prev_close)} (${s.prev_date}) to ${dollars(s.price)} (${s.date}). A stock split or bad data is suspected, so the last trusted price is kept and waiting orders for it do not fill.`;
 
 /** What is wrong with a daily pot's prices, for people and for the bot. */
-export const potWarnings = (book) => (book === BOOK && potPricing(book) === 'daily' ? Object.entries(dailyState().suspects).map(([symbol, s]) => suspectText(symbol, s)) : []);
+export const potWarnings = (book) => (book === BOOK && potPricing(book) !== 'live' && dailySource(book) ? Object.entries(dailyState().suspects).map(([symbol, s]) => suspectText(symbol, s)) : []);
 /** Why a symbol takes no orders right now, or ''. */
 export const orderHold = (symbol) => (dailyState().suspects[symbol] ? `The latest price of ${symbol} looks wrong (a stock split or bad data is suspected), so it takes no orders for now.` : '');
 
@@ -208,6 +210,7 @@ function settle({ name, session, wanted, got, unknown, problem, left }) {
   const due = [];
   const waiting = [];
   for (const order of pendingOrders(BOOK)) {
+    if (order.pricing === 'delayed') continue; // delayed.js hands it over when its day is done
     const placed = fromStamp(order.placed_at);
     const day = toEt(new Date(placed)).date;
     const bar = !suspects[order.symbol] && barsSince.all(order.symbol, source, day).find((b) => sessionOpen(b.date).getTime() > placed);
@@ -255,9 +258,9 @@ function settle({ name, session, wanted, got, unknown, problem, left }) {
   return id;
 }
 
-/** For the summary: what the evening run did and has left today. Null when no pot uses end-of-day prices. */
+/** For the summary: what the evening run did and has left today. Null when there is no end-of-day source. */
 export function dailyStatus() {
-  if (potPricing(BOOK) !== 'daily') return null;
+  if (!dailySource(BOOK)) return null;
   const last_bar_date = Object.values(lastCloses(BOOK)).map((q) => q.date).sort().pop() ?? null;
   return { last_run_at: dailyState().last_run_at, last_bar_date, used_today: budgetToday().used, budget_per_day: DAILY_BUDGET };
 }

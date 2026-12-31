@@ -182,6 +182,7 @@ function potColumn(a, s, points) {
       ${unpriced ? '' : `<span class="small t-verdict ${cls}">${esc(verdict)}</span>`}
       <span class="small muted num">Cash ${esc(cash(a.cash, a.book))}${a.reserved_cash ? `, ${esc(cash(a.reserved_cash, a.book, 0))} reserved` : ''}</span>
       ${daily ? `<span class="small muted">End-of-day prices${a.priced_at ? `, close of ${esc(closeDay(a.priced_at))}` : ': the first ones arrive in the evening'}</span>` : ''}
+      ${a.pricing === 'delayed' ? `<span class="small muted">15 minutes delayed${a.priced_at ? `, prices of ${esc(when(a.priced_at))}` : ''}</span>` : ''}
       ${unpriced ? `<p class="small t-warn">Research only until a ${a.book === 'cad' ? 'TSX' : 'US'} price source is connected.</p>` : ''}
     </section>`;
 }
@@ -194,14 +195,14 @@ function potsCard(s, points) {
   return `<div class="t-pots">${s.accounts.map((a) => potColumn(a, s, points[a.book] ?? [])).join('')}</div>`;
 }
 
-/** Orders that wait for an opening price, and prices that look wrong. */
+/** Orders that wait for a price, and prices that look wrong. */
 function pendingCard(s) {
   const pending = (s.accounts ?? []).flatMap((a) => a.pending ?? []);
   const warnings = (s.accounts ?? []).flatMap((a) => a.warnings ?? []);
   return `${warnings.map((w) => `<section class="card"><p class="small t-wrap t-warn">${esc(w)}</p></section>`).join('')}
     ${pending.length ? `<section class="card t-foryou">
       <h2 class="subtitle">Waiting orders</h2>
-      ${pending.map((o) => `<a class="list-item t-item" href="#trade/trades/pending"><span class="grow">${o.side === 'sell' ? 'Sell' : 'Buy'} ${esc(shares(o.shares))} ${esc(o.symbol)}, waiting for the next open</span><span class="muted">&#8250;</span></a>`).join('')}
+      ${pending.map((o) => `<a class="list-item t-item" href="#trade/trades/pending"><span class="grow">${o.side === 'sell' ? 'Sell' : 'Buy'} ${esc(shares(o.shares))} ${esc(o.symbol)}, waiting for ${o.pricing === 'delayed' ? 'its price (about 15 minutes)' : 'the next open'}</span><span class="muted">&#8250;</span></a>`).join('')}
     </section>` : ''}`;
 }
 
@@ -224,7 +225,7 @@ function positionsCard(s) {
       <table class="t-table num">
         <thead><tr><th>Paper position</th><th>Shares</th><th>Value</th><th>Gain/loss</th></tr></thead>
         ${held.map((a) => `<tbody>
-          <tr class="t-group"><th colspan="4">${esc(POT[a.book])} · ${esc(a.currency)}${a.priced_at ? `, ${a.pricing === 'daily' ? `closing prices of ${esc(closeDay(a.priced_at))}` : `prices from ${esc(when(a.priced_at))}`}` : ''}</th></tr>
+          <tr class="t-group"><th colspan="4">${esc(POT[a.book])} · ${esc(a.currency)}${a.priced_at ? `, ${a.pricing === 'daily' ? `closing prices of ${esc(closeDay(a.priced_at))}` : `prices from ${esc(when(a.priced_at))}${a.pricing === 'delayed' ? ' (15 minutes delayed)' : ''}`}` : ''}</th></tr>
           ${a.positions.map((p) => `<tr><td><a href="#trade/trades">${esc(p.symbol)}</a></td><td>${esc(shares(p.shares))}</td><td>${esc(cash(p.value, a.book))}</td><td class="${tone(p.pnl_pct)}">${esc(pct(p.pnl_pct, 1))}</td></tr>`).join('')}
         </tbody>`).join('')}
       </table>

@@ -131,7 +131,8 @@ tdb.exec(`
   );
 
   -- Paper orders. Written only by server/trading/broker.js (plain code, no AI). In a pot with live prices an order is filled or
-  -- rejected at once; in a pot with end-of-day prices it waits as pending for the next session's opening price.
+  -- rejected at once. With end-of-day prices it waits as pending for the next session's opening price, and with delayed prices for the
+  -- first price from after it was placed (about 15 minutes).
   CREATE TABLE IF NOT EXISTS orders (
     id            INTEGER PRIMARY KEY,
     check_id      INTEGER,
@@ -148,6 +149,7 @@ tdb.exec(`
     amount        REAL NOT NULL DEFAULT 0,              -- cash moved: negative for a buy, positive for a sell (fee included)
     realized_pnl  REAL,                                 -- sells only
     status        TEXT NOT NULL,                        -- filled | rejected | pending | cancelled
+    pricing       TEXT NOT NULL DEFAULT '',             -- live | delayed | daily: the rule that fills it ('' in older rows: live, or daily while pending)
     reject_reason TEXT NOT NULL DEFAULT '',
     cancel_reason TEXT NOT NULL DEFAULT '',
     reserved_cash REAL NOT NULL DEFAULT 0,              -- pending buys only: held back so waiting orders cannot overspend the pot
@@ -190,7 +192,20 @@ tdb.exec(`
     source TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (symbol, date)
   );
+  -- The same from Interactive Brokers, apart from the others: when the gateway is down the pot falls back to the bars above, so they must stay.
+  CREATE TABLE IF NOT EXISTS ibkr_bars (
+    symbol TEXT NOT NULL,
+    date   TEXT NOT NULL,
+    open   REAL,
+    high   REAL,
+    low    REAL,
+    close  REAL NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (symbol, date)
+  );
 `);
+// Columns added after the first version.
+if (!tdb.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'pricing')) tdb.exec(`ALTER TABLE orders ADD COLUMN pricing TEXT NOT NULL DEFAULT ''`);
 
 rawdb.exec(`
   PRAGMA journal_mode = WAL;

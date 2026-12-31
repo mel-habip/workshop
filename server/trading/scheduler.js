@@ -8,6 +8,8 @@ import { marketClocks } from './market.js';
 import { traderSpend, hasTraderCredentials } from './ai.js';
 import { startCheck, runningCheck, recordSkip } from './agent.js';
 import { dailyTick } from './daily.js';
+import { delayedTick } from './delayed.js';
+import { ibkrTick } from './ibkr-source.js';
 
 const TICK_MS = 30_000;
 const BACKUP_KEEP = 7;
@@ -44,7 +46,10 @@ function tick() {
   dailyTick()?.catch((err) => console.error('The Toronto evening run failed:', err)); // bookkeeping only: no AI, so no AI budget applies
   const now = new Date();
   const s = tradingSettings();
-  const { any_open } = marketClocks(now);
+  const { any_open, tsx } = marketClocks(now);
+  // Prices only, on this computer's own connection. Waiting orders are finished even when the bot has just been paused: no AI, no cost.
+  ibkrTick({ open: tsx.open });
+  delayedTick({ checking: Boolean(runningCheck()) }).catch((err) => console.error('Settling the waiting orders failed:', err));
   const beat = getState('heartbeat');
   setState('heartbeat', { at: utc(now), open: any_open, enabled: s.enabled });
   if (!s.enabled || !any_open || runningCheck()) return;

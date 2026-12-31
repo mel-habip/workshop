@@ -158,7 +158,7 @@ function describe(e, d) {
       const book = o.book ?? bookOf(o.symbol);
       const state = { rejected: 'Rejected: ', pending: 'Waiting: ', cancelled: 'Cancelled: ' }[o.status] ?? '';
       return [`${state}${o.side} ${shares(o.shares)} ${o.symbol}`, `
-        ${kv([['Side', o.side], ['Symbol', o.symbol], ['Shares', shares(o.shares)], ['Pot', `${POT[book]} (${o.currency ?? book.toUpperCase()})`], ['Price', o.price != null ? cash(o.price, book) : o.status === 'pending' ? 'the next opening price' : '-'], ...(o.reserved_cash ? [['Reserved', cash(o.reserved_cash, book)]] : []), ...(o.settled_check ? [['Placed', when(o.placed_at)], ...(o.status === 'filled' ? [['Filled', when(o.at)]] : [])] : []), ...(o.fee ? [['Fee', cash(o.fee, book)]] : [])])}
+        ${kv([['Side', o.side], ['Symbol', o.symbol], ['Shares', shares(o.shares)], ['Pot', `${POT[book]} (${o.currency ?? book.toUpperCase()})`], ['Price', o.price != null ? cash(o.price, book) : o.status === 'pending' ? (o.pricing === 'delayed' ? 'the price from when it was placed, about 15 minutes later' : 'the next opening price') : '-'], ...(o.reserved_cash ? [['Reserved', cash(o.reserved_cash, book)]] : []), ...(o.settled_check ? [['Placed', when(o.placed_at)], ...(o.status === 'filled' ? [['Filled', when(o.at)]] : [])] : []), ...(o.fee ? [['Fee', cash(o.fee, book)]] : [])])}
         ${no ? `<p class="t-wrap t-warn">Rejected: ${esc(o.reject_reason)}</p>` : ''}
         ${o.status === 'cancelled' ? `<p class="t-wrap t-warn">Cancelled: ${esc(o.cancel_reason)}</p>` : ''}
         ${o.thesis ? para(`Reason (thesis): ${o.thesis}`) : ''}${o.exit_plan ? para(`When it will sell: ${o.exit_plan}`) : ''}`];
