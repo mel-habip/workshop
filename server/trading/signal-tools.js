@@ -1,6 +1,6 @@
 // The worker's tools for crowd signals (signals.js does the fetching). Each use is recorded as a `signal` event.
 // What comes back is written by strangers: the model gets it as data, trimmed, and never as instructions.
-import { wikiFind, wikiViews, insiderTrades, shortVolume, SHORT_VOLUME_NOTE, hnSearch, blueskyPosts, signalSources } from './signals.js';
+import { analystRatings, wikiFind, wikiViews, insiderTrades, shortVolume, SHORT_VOLUME_NOTE, hnSearch, blueskyPosts, signalSources } from './signals.js';
 
 export const SIGNALS_PER_CHECK = 6;
 
@@ -25,6 +25,11 @@ const DEFS = [
   {
     needs: 'finra_short', name: 'short_volume',
     description: 'Daily short-sale volume for a US stock from FINRA, as a percentage of off-exchange volume, last 20 trading days. A rough signal: read the note that comes with it.',
+    input_schema: { type: 'object', properties: { symbol: { type: 'string' } }, required: ['symbol'], additionalProperties: false },
+  },
+  {
+    needs: 'analyst_ratings', name: 'analyst_ratings',
+    description: 'How many professional analysts rate a US stock strong buy, buy, hold, sell or strong sell, for the last 4 months. US-listed stocks only. Analysts lean positive almost always, so the level says little: look at the change from month to month, and never treat it as a reason to trade by itself.',
     input_schema: { type: 'object', properties: { symbol: { type: 'string' } }, required: ['symbol'], additionalProperties: false },
   },
   {
@@ -86,6 +91,11 @@ const IMPL = {
     const lines = [`Latest ${r.stats.latest_pct}% of off-exchange volume, average ${r.stats.avg_pct}% over ${r.days.length} days.`, ...r.days.slice(-8).map((d) => `${d.date}: ${d.short_pct}%`)];
     return { source: 'short_volume', query: r.symbol, count: r.days.length, lines, out: { ...r, note: SHORT_VOLUME_NOTE }, raw: JSON.stringify(r, null, 1) };
   },
+  async analyst_ratings(input) {
+    const r = await analystRatings(input.symbol);
+    const lines = r.months.map((m) => `${m.month}: ${m.strong_buy} strong buy, ${m.buy} buy, ${m.hold} hold, ${m.sell} sell, ${m.strong_sell} strong sell (${m.positive_pct}% positive of ${m.analysts})`);
+    return { source: 'analyst_ratings', query: r.symbol, count: r.months[0].analysts, lines, out: r };
+  },
   async hacker_news(input) {
     const r = await hnSearch(input.query, Number(input.days) || 30);
     const lines = r.hits.slice(0, 10).map((h) => `${h.points} points, ${h.comments} comments: ${h.title}`);
@@ -104,6 +114,7 @@ const TITLES = {
   wiki_views: (r) => `Wikipedia attention: ${r.query}`,
   insider_trades: (r) => `Insider trades: ${r.query} (${r.count})`,
   short_volume: (r) => `Short-sale volume: ${r.query}`,
+  analyst_ratings: (r) => `Analyst ratings: ${r.query} (${r.count} analysts)`,
   hacker_news: (r) => `Hacker News: ${r.query} (${r.count})`,
   bluesky_posts: (r) => `Bluesky posts: ${r.query} (${r.count})`,
 };

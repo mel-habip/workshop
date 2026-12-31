@@ -71,9 +71,10 @@ $2 to $9 for the worker, in line with the table.
   needs a key. Chosen: **Finnhub** free key for live quotes (60 a minute, personal use) and **Twelve Data** free
   key for daily history (800 requests a day). Both are saved from the phone under Trade > Sources. Until a price
   key is saved the bot runs in "research only" mode: it reads and takes notes but cannot trade.
-- **Toronto prices: open question.** The free plans above cover US stocks only (Finnhub is tried with a `.TO`
-  symbol once the key is saved, in case it answers). Until a source is connected the Canadian pot is research-only.
-  Options: a Questrade account (free API for customers, and Questrade is a likely real broker later), EODHD at
+- **Toronto prices: open question.** The free plans above cover US stocks only (confirmed with Mel's keys on
+  2026-12-31: Finnhub and Twelve Data both refuse `.TO` symbols). Until a source is connected the Canadian pot is research-only.
+  Options: Mel's Interactive Brokers account (official connection; needs its gateway program on the laptop and a
+  TSX data subscription of roughly CAD 9-20 a month), a Questrade account (free API for customers, and Questrade is a likely real broker later), EODHD at
   US$19.99 a month, Twelve Data's paid plan at US$29 a month, or free end-of-day prices only.
 - **News and filings:** whatever the bot finds through web search.
 - **Crowd signals (Mel chose all of these, 2026-12-30).** No keys; the bot asks for them through tools:
@@ -81,13 +82,15 @@ $2 to $9 for the worker, in line with the table.
   - SEC insider trades (Form 4): what a company's own directors and officers bought and sold. US companies only.
   - FINRA daily short-sale volume. It is a rough signal and is labelled as such for the bot (much of it is
     market makers, not bets against the company).
+  - Analyst ratings for US stocks (how many say buy, hold, sell), from Finnhub. Added 2026-12-31 in place of
+    Yahoo's ratings, which Yahoo's terms put off limits.
   - Hacker News stories and comments (tech companies).
   - Bluesky public posts mentioning a ticker or company.
   Wikipedia and the SEC ask automated readers to give a contact address; it is the "contact e-mail" setting in
   the Trade tab, kept on the laptop only.
 - **Canadian insider trades:** the official register (SEDI) is free to look at but its terms forbid robots and it
   has a bot check, as do the sites that republish it. The clean feeds are paid (INK Research). Not used. Finnhub's
-  insider data is said to include SEDI filings; to be tried once the key is saved.
+  free plan refuses Canadian symbols for insider data too (tried 2026-12-31).
 - **Not used:** Yahoo unofficial endpoints, PR Newswire scraping, NewsAPI free tier (testing only), FRED
   (terms forbid storing its data), Reddit and services built on it, X, StockTwits.
 

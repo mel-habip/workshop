@@ -166,7 +166,7 @@ async function unitRun() {
     await assert.rejects(s.shortVolume('NVDA'), /FINRA API credential/);
     await assert.rejects(s.blueskyPosts('$NVDA'), /app password/);
     assert.equal(calls.length, 0);
-    assert.deepEqual(s.signalSources().map((x) => x.ready), [false, false, false, true, false]);
+    assert.deepEqual(s.signalSources().map((x) => x.ready), [false, false, false, false, true, false]);
   });
 
   saveTradingSettings({ contact_email: 'test@example.com' });
@@ -213,7 +213,7 @@ async function unitRun() {
     await s.blueskyPosts('$AAPL');
     assert.equal(calls.length, 3);
     assert.equal(JSON.parse(calls[0].options.body).identifier, 'test.bsky.social');
-    assert.ok(s.signalSources().every((x) => x.ready));
+    assert.ok(s.signalSources().every((x) => x.ready || x.name === 'analyst_ratings'));
     deleteSecret('bluesky_app_password');
     await assert.rejects(s.blueskyPosts('$NVDA'), /app password/);
   });

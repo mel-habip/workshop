@@ -423,9 +423,31 @@ export async function blueskyPosts(cashtagOrQuery, hours = 48) {
   return { query, count: data?.posts?.length ?? 0, posts: topPosts(data?.posts) };
 }
 
+// ---------- analyst ratings (Finnhub) ----------
+
+/**
+ * How many analysts rate a US stock strong buy / buy / hold / sell / strong sell, month by month (newest first, up to 4).
+ * Checked with a real free key on 2026-12-31: US symbols answer, .TO symbols and price targets are refused (paid plans).
+ */
+export async function analystRatings(symbol) {
+  const sym = cleanSymbol(symbol);
+  if (sym.endsWith('.TO')) throw new Error('Analyst ratings are only available for US-listed stocks.');
+  const key = getSecret('finnhub');
+  if (!key) throw new Error('Add a Finnhub key under Sources to see analyst ratings.');
+  const data = await getJson('Finnhub', `https://finnhub.io/api/v1/stock/recommendation?symbol=${encodeURIComponent(sym)}`, { headers: { 'X-Finnhub-Token': key } });
+  const count = (v) => Math.max(0, Math.trunc(Number(v)) || 0);
+  const months = (Array.isArray(data) ? data : []).filter((m) => /^\d{4}-\d\d-\d\d$/.test(m?.period ?? '')).slice(0, 4).map((m) => {
+    const row = { month: m.period.slice(0, 7), strong_buy: count(m.strongBuy), buy: count(m.buy), hold: count(m.hold), sell: count(m.sell), strong_sell: count(m.strongSell) };
+    const total = row.strong_buy + row.buy + row.hold + row.sell + row.strong_sell;
+    return { ...row, analysts: total, positive_pct: total ? round(((row.strong_buy + row.buy) / total) * 100, 0) : null };
+  });
+  if (!months.length) throw new Error(`No analyst ratings were found for ${sym}.`);
+  return { symbol: sym, months };
+}
+
 // ---------- overview ----------
 
-/** The five sources in plain words, and whether each can run now. Makes no requests. */
+/** The sources in plain words, and whether each can run now. Makes no requests. */
 export function signalSources() {
   const email = Boolean(tradingSettings().contact_email);
   const has = (...names) => names.every((n) => Boolean(getSecret(n)));
@@ -435,6 +457,7 @@ export function signalSources() {
     source('wikipedia', 'Wikipedia page views', 'How many people are reading about a company, which shows sudden attention.', email, needsEmail),
     source('sec_insiders', 'SEC insider trades', 'When a US company\'s own directors and executives buy or sell its shares.', email, needsEmail),
     source('finra_short', 'FINRA short selling', 'How much of a US stock\'s daily off-exchange trading was done with borrowed shares.', has('finra_client_id', 'finra_client_secret'), 'Needs a free FINRA API credential under Sources.'),
+    source('analyst_ratings', 'Analyst ratings', 'How many Wall Street analysts say buy, hold or sell for a US stock.', has('finnhub'), 'Needs the Finnhub key under Sources.'),
     source('hackernews', 'Hacker News', 'What the tech crowd is discussing. Useful for tech companies only.', true, ''),
     source('bluesky', 'Bluesky', 'What ordinary people are posting about a stock.', has('bluesky_handle', 'bluesky_app_password'), 'Needs a Bluesky handle and app password under Sources.'),
   ];

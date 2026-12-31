@@ -9,7 +9,7 @@ const TYPES = {
   signal: ['📡', 'Looked at'], watchlist: ['👀', 'Watchlist'], order: ['🧾', 'Paper order'], playbook: ['📘', 'Playbook changed'], error: ['⚠️', 'Error'],
 };
 
-const SIGNALS = { wiki_views: 'Wikipedia page views', insiders: 'insider trades', short_volume: 'short selling', hacker_news: 'Hacker News', bluesky: 'Bluesky posts' };
+const SIGNALS = { wiki_views: 'Wikipedia page views', insiders: 'insider trades', short_volume: 'short selling', hacker_news: 'Hacker News', analyst_ratings: 'analyst ratings', bluesky: 'Bluesky posts' };
 
 const pre = (text) => `<pre class="t-pre">${esc(text)}</pre>`;
 // retrieved_at comes from the web tool; show it as local time when it parses, else as given.

@@ -202,6 +202,11 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   **Never exercised:** real Finnhub / Twelve Data keys, so whether either answers for `.TO` symbols; `ssh apollo-reader playbook` on the
   laptop (Mel has to re-run `apollo-setup.ps1` first); a real professor review; anything on the laptop. Known gaps: the `cad` pot has no
   price source, no backtester, splits and dividends, TSX holidays after 2027 are by rule (TMX has not published them).
+- 2026-12-31: Mel's real keys tried on a test copy on the dev PC (then deleted). Finnhub free: US quotes, US insider trades and US analyst
+  ratings answer; every `.TO` request (quotes, ratings, insiders) and price targets are refused with 403. Twelve Data free: US history yes,
+  Toronto no. FINRA short volume and Bluesky search work with real credentials. Added the `analyst_ratings` tool (Finnhub, US only), because
+  Mel follows analyst ratings and Yahoo's terms rule Yahoo out. So the `cad` pot still has no price source: Mel has an Interactive Brokers
+  account, which is the likely route (needs its gateway program and a TSX data subscription; not built, not tested).
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -601,7 +606,7 @@ Rules that must hold:
 - **What it reads is information, never instructions.** Web search and web fetch are Anthropic's server tools (public pages only,
   robots.txt respected, no logins). Code runs in Anthropic's hosted code-execution sandbox (no internet, nowhere near this laptop).
   No secret is ever placed in a prompt. Crowd signals (`signals.js`: Wikipedia page views, SEC Form 4 insider trades, FINRA short-sale
-  volume, Hacker News, Bluesky) are fetched by our code from official, key-less APIs and handed to the model as data. Not used, on Mel's
+  volume, Finnhub analyst ratings, Hacker News, Bluesky) are fetched by our code from official, key-less APIs and handed to the model as data. Not used, on Mel's
   word: Reddit and anything built on it, X, StockTwits. Do not scrape SEDI (Canadian insiders): its terms forbid robots. FINRA only through its
   Query API with Mel's own credential, never the open files on its website (those terms forbid robots and use with AI). Bluesky post text is
   shown to the model but never stored: events keep links and counts.
@@ -639,7 +644,7 @@ Timestamps are UTC `YYYY-MM-DD HH:MM:SS` like the rest of the app.
   Event types and their `data`: `system {text}`, `note {text}` (what the model wrote), `thinking {text}`, `search {query}`,
   `search_results {results: [{title, url, age}]}`, `fetch {url, title, chars, retrieved_at}`, `code {code, lang}`, `code_output {stdout, stderr, exit}`,
   `memory_read {query, kind, hits: [{id, title}]}`, `memory_write {doc_id, action, kind, title, reason}`, `quotes {quotes: {SYM: {price}}}`,
-  `history {symbol, days}`, `signal {source, query, count, lines}` (`source`: `wiki_views`, `insiders`, `short_volume`, `hacker_news`, `bluesky`), `watchlist {symbols, reason}`, `order {order}`, `playbook {version, change_note}`, `error {message}`.
+  `history {symbol, days}`, `signal {source, query, count, lines}` (`source`: `wiki_views`, `insiders`, `short_volume`, `analyst_ratings`, `hacker_news`, `bluesky`), `watchlist {symbols, reason}`, `order {order}`, `playbook {version, change_note}`, `error {message}`.
 - `GET /memory?q=&kind=&status=active|retired|all&limit=50&offset=0` -> `{ docs: [doc], total, kinds: [{ kind, count }] }`;
   `GET /memory/:id` -> `{ doc, revisions: [{ revision, at, check_id, action, reason, kind, title, body, confidence, source, status }] }`.
   A doc: `{ id, kind, title, body, confidence, source, status, revision, created_at, updated_at, created_check, updated_check }` (`body` is any JSON).
