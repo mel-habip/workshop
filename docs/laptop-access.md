@@ -28,6 +28,9 @@ From this computer, once, in PowerShell (the address is not kept in the reposito
     .\scripts\apollo-setup.ps1 -Laptop mel@<address>
     .\scripts\apollo-setup.ps1 -Laptop mel@<address> -Undo
 
+This signs in as `mel`, with no key on this computer, so expect to type the password several times (signing in,
+copying, then `sudo`).
+
 Run it again after changing anything in `scripts/reader/`; the laptop runs its own copy, so app updates do not
 change it.
 
