@@ -26,7 +26,7 @@ tdb.exec(`
   -- One row per check (a run of the worker model), including skipped and failed ones.
   CREATE TABLE IF NOT EXISTS checks (
     id               INTEGER PRIMARY KEY,
-    kind             TEXT NOT NULL DEFAULT 'auto',     -- auto | manual | review (a playbook from the professor)
+    kind             TEXT NOT NULL DEFAULT 'auto',     -- auto | manual | review (a playbook from the professor) | daily (bookkeeping with Toronto closing prices, no AI)
     mode             TEXT NOT NULL DEFAULT 'trade',    -- trade | research (neither pot has an open market and a price source: no orders)
     status           TEXT NOT NULL DEFAULT 'running',  -- running | ok | error | skipped
     started_at       TEXT NOT NULL DEFAULT (datetime('now')),
@@ -130,28 +130,34 @@ tdb.exec(`
     text        TEXT NOT NULL
   );
 
-  -- Paper orders, filled or rejected. Written only by server/trading/broker.js (plain code, no AI).
+  -- Paper orders. Written only by server/trading/broker.js (plain code, no AI). In a pot with live prices an order is filled or
+  -- rejected at once; in a pot with end-of-day prices it waits as pending for the next session's opening price.
   CREATE TABLE IF NOT EXISTS orders (
     id            INTEGER PRIMARY KEY,
     check_id      INTEGER,
-    at            TEXT NOT NULL DEFAULT (datetime('now')),
+    placed_at     TEXT NOT NULL DEFAULT (datetime('now')), -- when the bot asked for it
+    at            TEXT NOT NULL DEFAULT (datetime('now')), -- when it got its current status (a daily fill: that session's opening time)
     book          TEXT NOT NULL DEFAULT 'usd',         -- usd | cad: which pot of paper money
     symbol        TEXT NOT NULL,
     side          TEXT NOT NULL,                        -- buy | sell
     shares        REAL NOT NULL DEFAULT 0,
-    quote_price   REAL,                                 -- the quote the fill was based on
+    quote_price   REAL,                                 -- the price the fill was based on (while pending: the last close)
     quote_at      TEXT,
     price         REAL,                                 -- fill price after slippage
     fee           REAL NOT NULL DEFAULT 0,
     amount        REAL NOT NULL DEFAULT 0,              -- cash moved: negative for a buy, positive for a sell (fee included)
     realized_pnl  REAL,                                 -- sells only
-    status        TEXT NOT NULL,                        -- filled | rejected
+    status        TEXT NOT NULL,                        -- filled | rejected | pending | cancelled
     reject_reason TEXT NOT NULL DEFAULT '',
+    cancel_reason TEXT NOT NULL DEFAULT '',
+    reserved_cash REAL NOT NULL DEFAULT 0,              -- pending buys only: held back so waiting orders cannot overspend the pot
+    settled_check INTEGER,                              -- the check that filled, rejected or cancelled a pending order
     thesis        TEXT NOT NULL DEFAULT '',
     exit_plan     TEXT NOT NULL DEFAULT '',
     confidence    REAL
   );
   CREATE INDEX IF NOT EXISTS orders_at ON orders(at);
+  CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
 
   CREATE TABLE IF NOT EXISTS positions (
     symbol    TEXT PRIMARY KEY,
@@ -173,10 +179,13 @@ tdb.exec(`
   );
   CREATE INDEX IF NOT EXISTS equity_at ON equity(at);
 
-  -- Daily closing prices, cached. source names the provider (some licences require deleting on leaving them).
+  -- Daily prices, cached (open, high and low only where the source is asked for them). source names the provider (some licences require deleting on leaving them).
   CREATE TABLE IF NOT EXISTS bars (
     symbol TEXT NOT NULL,
     date   TEXT NOT NULL,
+    open   REAL,
+    high   REAL,
+    low    REAL,
     close  REAL NOT NULL,
     source TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (symbol, date)
@@ -271,6 +280,16 @@ export function pruneRaw() {
   return Number(r.changes);
 }
 
+// ---------- what a check did ----------
+
+/** Adds one step to a check. rawText, when given, is the full text kept apart in trading-raw.db. */
+export function logEvent(checkId, type, title, data = {}, rawText = null) {
+  const seq = (tdb.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM events WHERE check_id = ?').get(checkId).n) + 1;
+  const rawId = rawText ? saveRaw(type, rawText) : null;
+  tdb.prepare('INSERT INTO events (check_id, seq, type, title, data, raw_id) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(checkId, seq, type, String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), JSON.stringify(data), rawId);
+}
+
 // ---------- playbook ----------
 
 export function currentPlaybook() {
@@ -290,7 +309,9 @@ export function addPlaybook({ author, text, change_note, check_id = null }) {
 }
 
 export const plain = (row) => (row ? { ...row } : row);
+/** Runs fn in one transaction. Inside another one it simply joins it. */
 export function tx(fn) {
+  if (tdb.isTransaction) return fn();
   tdb.exec('BEGIN IMMEDIATE');
   try { const out = fn(); tdb.exec('COMMIT'); return out; } catch (err) { tdb.exec('ROLLBACK'); throw err; }
 }

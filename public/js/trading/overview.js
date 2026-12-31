@@ -1,6 +1,6 @@
 // Overview: is it running, how is the paper account doing, what happened last. Refreshes every 30 s while on screen.
 import { api, esc, $, $$, toast, attempt, confirmSheet } from '../core.js';
-import { load, parseTs, when, day, money, cost, pct, tone, count, shares, bytes, dot, headlineOf, statBox, BOOKS, CUR, POT, cash, isReview, checkHref, PROFESSOR_TAG } from './common.js';
+import { load, parseTs, when, day, money, cost, pct, tone, count, shares, bytes, dot, headlineOf, statBox, BOOKS, CUR, POT, cash, closeDay, isReview, checkHref, kindTag } from './common.js';
 import { equityChart } from './chart.js';
 import { openBotSettings } from './botsettings.js';
 
@@ -53,6 +53,7 @@ export async function render(body) {
       ${statusCard(s, on, overBudget)}
       ${forYouCard(s.attention ?? [])}
       ${potsCard(s, points)}
+      ${pendingCard(s)}
       ${positionsCard(s)}
       ${chartCard(s, points)}
       ${lastCard(s.last_check)}
@@ -88,7 +89,7 @@ export async function render(body) {
       e.target.disabled = true;
       try {
         await api('POST', '/api/trading/check');
-        toast(st.any_open ? 'Check started' : 'Markets are closed: research only');
+        toast(st.any_open ? 'Check started' : takesOrdersAnytime(s) ? 'Check started: Canadian orders will wait' : 'Markets are closed: research only');
       } finally {
         await refresh();
       }
@@ -137,6 +138,9 @@ function statusLine(s, overBudget) {
   return `${market} ${min <= 0 ? 'Next check any moment.' : `Next check in ${min} min.`}`;
 }
 
+/** A pot with end-of-day prices takes orders at any hour. */
+const takesOrdersAnytime = (s) => Object.values(s.status.price_sources ?? {}).some((p) => p?.pricing === 'daily' && p.ready);
+
 function statusCard(s, on, overBudget) {
   const running = on && !overBudget;
   return `
@@ -149,7 +153,7 @@ function statusCard(s, on, overBudget) {
         <p class="grow small muted" id="t-line">${esc(statusLine(s, overBudget))}</p>
         <button class="btn" id="t-check" ${s.status.running || !s.status.ai_ready || overBudget ? 'disabled' : ''}>Check now</button>
       </div>
-      ${!s.status.any_open && !s.status.running ? '<p class="small muted">A check while the markets are closed is research only: no orders.</p>' : ''}
+      ${!s.status.any_open && !s.status.running ? `<p class="small muted">${takesOrdersAnytime(s) ? 'While the markets are closed, a check can only place Canadian orders, which wait for the next open.' : 'A check while the markets are closed is research only: no orders.'}</p>` : ''}
     </section>`;
 }
 
@@ -168,6 +172,7 @@ function potColumn(a, s, points) {
   const unpriced = source && !source.ready;
   const symbol = b?.symbol ?? s.settings[`benchmark_${a.book}`];
   const [verdict, cls] = verdictOf(a, points);
+  const daily = a.pricing === 'daily' && !unpriced;
   return `
     <section class="card t-pot" data-pot="${esc(a.book)}">
       <h2 class="subtitle">${esc(POT[a.book])} · ${esc(a.currency)}</h2>
@@ -175,7 +180,8 @@ function potColumn(a, s, points) {
       <span class="num ${tone(a.return_pct)}">${esc(pct(a.return_pct))}</span>
       <span class="small num"><span class="muted">${esc(symbol)}</span> <span class="${tone(b?.return_pct)}">${esc(b ? pct(b.return_pct) : 'no prices yet')}</span></span>
       ${unpriced ? '' : `<span class="small t-verdict ${cls}">${esc(verdict)}</span>`}
-      <span class="small muted num">Cash ${esc(cash(a.cash, a.book))}</span>
+      <span class="small muted num">Cash ${esc(cash(a.cash, a.book))}${a.reserved_cash ? `, ${esc(cash(a.reserved_cash, a.book, 0))} reserved` : ''}</span>
+      ${daily ? `<span class="small muted">End-of-day prices${a.priced_at ? `, close of ${esc(closeDay(a.priced_at))}` : ': the first ones arrive in the evening'}</span>` : ''}
       ${unpriced ? `<p class="small t-warn">Research only until a ${a.book === 'cad' ? 'TSX' : 'US'} price source is connected.</p>` : ''}
     </section>`;
 }
@@ -186,6 +192,17 @@ function potsCard(s, points) {
       <p class="muted small">Starts with the first check, with two separate pots of paper money: ${esc(cash(s.settings.starting_cash_usd, 'usd', 0))} and ${esc(cash(s.settings.starting_cash_cad, 'cad', 0))}.</p></section>`;
   }
   return `<div class="t-pots">${s.accounts.map((a) => potColumn(a, s, points[a.book] ?? [])).join('')}</div>`;
+}
+
+/** Orders that wait for an opening price, and prices that look wrong. */
+function pendingCard(s) {
+  const pending = (s.accounts ?? []).flatMap((a) => a.pending ?? []);
+  const warnings = (s.accounts ?? []).flatMap((a) => a.warnings ?? []);
+  return `${warnings.map((w) => `<section class="card"><p class="small t-wrap t-warn">${esc(w)}</p></section>`).join('')}
+    ${pending.length ? `<section class="card t-foryou">
+      <h2 class="subtitle">Waiting orders</h2>
+      ${pending.map((o) => `<a class="list-item t-item" href="#trade/trades/pending"><span class="grow">${o.side === 'sell' ? 'Sell' : 'Buy'} ${esc(shares(o.shares))} ${esc(o.symbol)}, waiting for the next open</span><span class="muted">&#8250;</span></a>`).join('')}
+    </section>` : ''}`;
 }
 
 /** Notes the bot flagged for Mel, mostly about the real holdings. */
@@ -207,7 +224,7 @@ function positionsCard(s) {
       <table class="t-table num">
         <thead><tr><th>Paper position</th><th>Shares</th><th>Value</th><th>Gain/loss</th></tr></thead>
         ${held.map((a) => `<tbody>
-          <tr class="t-group"><th colspan="4">${esc(POT[a.book])} · ${esc(a.currency)}${a.priced_at ? `, prices from ${esc(when(a.priced_at))}` : ''}</th></tr>
+          <tr class="t-group"><th colspan="4">${esc(POT[a.book])} · ${esc(a.currency)}${a.priced_at ? `, ${a.pricing === 'daily' ? `closing prices of ${esc(closeDay(a.priced_at))}` : `prices from ${esc(when(a.priced_at))}`}` : ''}</th></tr>
           ${a.positions.map((p) => `<tr><td><a href="#trade/trades">${esc(p.symbol)}</a></td><td>${esc(shares(p.shares))}</td><td>${esc(cash(p.value, a.book))}</td><td class="${tone(p.pnl_pct)}">${esc(pct(p.pnl_pct, 1))}</td></tr>`).join('')}
         </tbody>`).join('')}
       </table>
@@ -229,7 +246,7 @@ function lastCard(c) {
   return `
     <a class="card stack t-tight" href="${checkHref(c)}">
       <div class="row between"><h2 class="subtitle">Latest check</h2><span class="muted small">${esc(when(c.started_at))}${isReview(c) ? '' : `, ${esc(cost(c.cost_usd))}`} &#8250;</span></div>
-      <p class="row t-top">${dot(c.status)}<span class="grow">${isReview(c) ? `${PROFESSOR_TAG} ` : ''}${esc(headlineOf(c))}</span></p>
+      <p class="row t-top">${dot(c.status)}<span class="grow">${kindTag(c)}${esc(headlineOf(c))}</span></p>
       ${c.error ? `<p class="small ${c.status === 'error' ? 't-down' : 't-warn'}">${esc(c.error)}</p>` : ''}
     </a>
     ${c.handoff ? `<section class="card stack t-tight"><h2 class="subtitle">What it plans next</h2><p class="small t-wrap">${esc(c.handoff)}</p></section>` : ''}`;

@@ -1,5 +1,5 @@
 // The loop that makes the bot run by itself: a check every `interval_min` minutes while the US or the
-// Toronto market is open and Mel has the bot switched on. Also daily housekeeping for the trading files (backup, pruning old raw detail).
+// Toronto market is open and Mel has the bot switched on, and the evening run for end-of-day prices (daily.js). Also daily housekeeping for the trading files (backup, pruning old raw detail).
 import { mkdir, readdir, readFile, rm, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { dataDir } from '../db.js';
@@ -7,6 +7,7 @@ import { tdb, getState, setState, tradingSettings, pruneRaw, addPlaybook } from 
 import { marketClocks } from './market.js';
 import { traderSpend, hasTraderCredentials } from './ai.js';
 import { startCheck, runningCheck, recordSkip } from './agent.js';
+import { dailyTick } from './daily.js';
 
 const TICK_MS = 30_000;
 const BACKUP_KEEP = 7;
@@ -40,6 +41,7 @@ function skipOncePerDay(code, reason) {
 }
 
 function tick() {
+  dailyTick()?.catch((err) => console.error('The Toronto evening run failed:', err)); // bookkeeping only: no AI, so no AI budget applies
   const now = new Date();
   const s = tradingSettings();
   const { any_open } = marketClocks(now);

@@ -437,7 +437,7 @@ export function holdingsBlock(quotes = {}, holdings = listHoldings()) {
       h.shares != null ? `${h.shares} shares` : '',
       h.avg_cost != null ? `paid ${dollars(h.avg_cost)} ${paidIn} each` : '',
       h.accounts.length ? `in ${line(h.accounts.slice(0, 4).join(', '), 60)}` : '',
-      q ? `now ${dollars(q.price)} ${listed}${q.prev_close ? ` (${pct((q.price / q.prev_close - 1) * 100)} today)` : ''}` : 'no price',
+      q ? `${q.end_of_day ? `closed on ${q.date} at` : 'now'} ${dollars(q.price)} ${listed}${q.prev_close ? ` (${pct((q.price / q.prev_close - 1) * 100)} ${q.end_of_day ? 'that day' : 'today'})` : ''}` : 'no price',
       q && h.avg_cost > 0 && paidIn === listed ? `${pct((q.price / h.avg_cost - 1) * 100)} since bought` : '',
       h.notes.length ? `Mel's note: ${line(h.notes.join(' / '), 100)}` : '',
     ].filter(Boolean);

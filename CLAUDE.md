@@ -207,6 +207,9 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
   Toronto no. FINRA short volume and Bluesky search work with real credentials. Added the `analyst_ratings` tool (Finnhub, US only), because
   Mel follows analyst ratings and Yahoo's terms rule Yahoo out. So the `cad` pot still has no price source: Mel has an Interactive Brokers
   account, which is the likely route (needs its gateway program and a TSX data subscription; not built, not tested).
+- 2026-12-31: My holdings with CSV import, and end-of-day trading for the `cad` pot. `node scripts/test-trading.mjs` 92 checks. Three fake
+  evenings on a scratch server: orders placed during a session filled at the next day's open. CSV reader tried on made-up Wealthsimple-
+  and IBKR-style files only. **Never exercised:** a real broker export, the bar publishing time, how Haiku handles pending orders and holdings.
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -597,7 +600,16 @@ Rules that must hold:
   cannot change: paper only, long only, no margin, no orders while that market is closed or without a fresh quote, 10 orders a check.
 - **Two pots that never mix** (Mel, 2026-12-30): `usd` (5,000 USD, NYSE/NASDAQ, index fund SPY) and `cad` (5,000 CAD, TSX, symbols end
   in `.TO`, index fund XIU.TO), `BOOKS` / `bookOf(symbol)` in `broker.js`. No currency conversion and no combined total anywhere, screens
-  included. No broker fees. The free price feeds cover US stocks only, so the `cad` pot is research-only until a TSX source is added.
+  included. No broker fees.
+- **A pot's pricing is `live` or `daily`.** `usd` is live (Finnhub). No free feed gives live Toronto prices, so `cad` is `daily` (Mel,
+  2026-12-31): end-of-day bars from Alpha Vantage (`SHOP.TO` is their `SHOP.TRT`; free key, 25 lookups a day, we use 22, one symbol each).
+  `daily.js` fetches them on trading-day evenings (18:00-23:00 New York, and 08:30 next morning) for the index fund, positions, pending
+  orders, the watchlist and My holdings, in that order. In a daily pot an order is accepted at any hour as `pending` and fills at the open
+  of the first session that starts after it was placed, so the bot never trades at a price it could already see. Buys reserve cash (last
+  close x 1.02) and are rejected whole if the open costs more; unfilled orders are cancelled after 5 sessions. A close or open more than
+  40% away from the last one is treated as a suspected split or bad data: nothing fills and the old price stays (a real split of a held
+  symbol needs fixing by hand). Each run that changes something is a check of kind `daily` with events. The Alpha Vantage key is in the
+  query string: never put that URL or the provider's answer in an error, log or event.
 - **The worker is Haiku** (`TRADING_MODEL`, default `claude-haiku-5-5`). Bigger models only write the playbook: the "professor" is a Claude
   session on Mel's computer (his subscription, not the API). It pulls the records through the reader account, runs `scripts/professor.mjs brief`,
   and hands in a playbook with `submit` (`ssh apollo-reader playbook`), which lands as a file in `data/playbook-inbox/`; `adoptPlaybooks()` in
@@ -612,10 +624,15 @@ Rules that must hold:
   shown to the model but never stored: events keep links and counts.
 - **Secrets** for data sources live in `data/secrets.json` (mode 600), are write-only through the API, and are in no backup or export.
 - Everything a check does is recorded as `events` from the first check on. Keep that true for anything new.
+- **My holdings** (`holdings.js`, table `holdings`): Mel's real positions at real brokers, typed in or imported from a CSV with a preview.
+  Information only: the worker follows them first and saves notes of kind `for_mel` when something deserves attention; they never touch the
+  paper pots and nothing can trade them. Personal data: laptop only, no account numbers kept, never in the repository or a test fixture.
+  No broker is connected: Wealthsimple has no official API (do not use the unofficial ones), and Interactive Brokers was looked at and
+  left out for now (daily manual login or a heavy automated gateway; its data terms on AI use are unclear).
 
 Files: `db.js` (schema, settings, raw store, playbook versions), `market.js` (NYSE and TSX calendars, quote and history providers),
 `broker.js` (paper account, two pots), `signals.js` (crowd signals; the terms of each source are at the top of the file) and
-`signal-tools.js` (the worker's tools for them, 6 uses a check), `memory.js` (free-form notes with revisions, FTS5 search), `secrets.js`, `ai.js` (`askTrader`, prices,
+`signal-tools.js` (the worker's tools for them, 6 uses a check), `daily.js` (the evening run for a daily pot), `holdings.js` (My holdings, CSV reader), `memory.js` (free-form notes with revisions, FTS5 search), `secrets.js`, `ai.js` (`askTrader`, prices,
 budget), `agent.js` (one check: prompt, tools, event log), `scheduler.js` (the loop), `routes.js` (API), `playbook-seed.md` (version 1).
 Client: `public/js/trading.js` + `public/js/trading/`, `public/css/trading.css`. Tests: `node scripts/test-trading.mjs`, `node scripts/test-signals.mjs`.
 
@@ -629,17 +646,18 @@ Timestamps are UTC `YYYY-MM-DD HH:MM:SS` like the rest of the app.
 
 ### Trading API (all under `/api/trading`)
 - `GET /summary` -> `{ settings, status: { enabled, running, mode (`trade` when at least one pot has an open market and a price source), markets: { us: clock, tsx: clock }, any_open, next_check_at,
-  ai_ready, price_sources: { usd: source, cad: source }, history_source: source, signals: [{ name, label, ready, note }] }, accounts: [pot] | null
+  ai_ready, price_sources: { usd: source, cad: source } (each with `pricing`), daily: { last_run_at, last_bar_date, used_today, budget_per_day } | null, history_source: source, signals: [{ name, label, ready, note }] }, accounts: [pot] | null
   (always `usd` then `cad`), spend: { month, cost_usd, budget_usd, calls, searches, today_cost_usd, today_searches, avg_check_usd, projected_usd },
   last_check: check | null (the worker's last one, never a review), playbook: { version, created_at, author, change_note }, counts: { checks, errors, skipped, notes, orders },
   disk: { db_bytes, raw_bytes } }`. Reads the database only (cached prices); never calls the AI or a data source.
   A clock: `{ open, now_et, reason, next_open, closes_at }`; a source: `{ name, ready, note }`; a pot: `{ book, currency, label, market,
   started_at, starting_cash, cash, equity, return_pct, day_change, benchmark: { symbol, value, return_pct } | null,
-  positions: [{ symbol, shares, avg_cost, price, value, pnl, pnl_pct }], priced_at }`.
+  positions: [{ symbol, shares, avg_cost, price, value, pnl, pnl_pct }], priced_at (a plain date for a daily pot), pricing, pending: [order],
+  reserved_cash, warnings: [string] }`. The summary also has `counts.holdings` and `attention: [{ id, title, updated_at }]` (newest `for_mel` notes).
 - `PUT /settings` body: any subset of the settings -> settings. `POST /check` -> 202 `{ check_id }` starts one check now (409 if one is running).
 - `GET /checks?before=ID&limit=30&status=` (`status`: `ok`, `error`, `skipped`, `trades` = checks with a filled order, `problems` = errors and skipped) -> `{ checks: [check], has_more }` newest first. A check: `{ id, kind, mode, status, started_at,
   finished_at, headline, summary, conclusion, handoff, error, playbook_version, model, model_calls, input_tokens, output_tokens, searches,
-  fetches, orders, cost_usd, equity_usd, equity_cad }`. `kind` is `scheduled`, `manual` or `review` (a playbook handed in by the professor: no events).
+  fetches, orders, cost_usd, equity_usd, equity_cad }`. `kind` is `scheduled`, `manual`, `review` (a playbook handed in by the professor: no events) or `daily` (the evening run: events, no model call).
 - `GET /checks/:id` -> `{ check, events: [{ id, seq, at, type, title, data, has_raw }] }`. `GET /events/:id/raw` -> `{ text }` (404 once pruned).
   Event types and their `data`: `system {text}`, `note {text}` (what the model wrote), `thinking {text}`, `search {query}`,
   `search_results {results: [{title, url, age}]}`, `fetch {url, title, chars, retrieved_at}`, `code {code, lang}`, `code_output {stdout, stderr, exit}`,
@@ -648,9 +666,14 @@ Timestamps are UTC `YYYY-MM-DD HH:MM:SS` like the rest of the app.
 - `GET /memory?q=&kind=&status=active|retired|all&limit=50&offset=0` -> `{ docs: [doc], total, kinds: [{ kind, count }] }`;
   `GET /memory/:id` -> `{ doc, revisions: [{ revision, at, check_id, action, reason, kind, title, body, confidence, source, status }] }`.
   A doc: `{ id, kind, title, body, confidence, source, status, revision, created_at, updated_at, created_check, updated_check }` (`body` is any JSON).
-- `GET /orders?limit=100&before=ID` -> `{ orders: [order] }` (rejected ones included; an order has `book` and `currency`); `GET /equity?book=usd|cad&days=90` -> `{ book, currency, points: [{ at, equity, benchmark_value }] }`.
+- `GET /orders?limit=100&before=ID` -> `{ orders: [order] }` (`status=` filters; an order has `book`, `currency`, `status` `filled | rejected | pending | cancelled`, `placed_at`, `at` = when it got that status, `reject_reason`, `cancel_reason`, `reserved_cash`, `settled_check`); `GET /equity?book=usd|cad&days=90` -> `{ book, currency, points: [{ at, equity, benchmark_value }] }`.
+- `GET /holdings` -> `{ holdings: [{ id, symbol, shares, avg_cost, currency, account, name, note, updated_at }], updated_at }`; `POST /holdings`
+  (upsert on symbol + account), `PATCH /holdings/:id`, `DELETE /holdings/:id`, `DELETE /holdings` (all). `POST /holdings/import` body
+  `{ csv, mode: preview | replace | merge }` -> `{ columns, rows: [{ line, symbol, shares, avg_cost, currency, account, name, ok, problem }], importable, skipped }`
+  plus `{ holdings }` unless preview (200 KB, 500 rows).
 - `GET /playbooks` -> `{ playbooks: [{ version, created_at, author, check_id, change_note, chars }] }`; `GET /playbooks/:version` -> `{ playbook, previous_text }`.
 - `GET /spend` -> `{ month, budget_usd, days: [{ date, cost_usd, calls, searches }] (last 30), months: [{ month, cost_usd, calls, searches }], by_model: [{ model, cost_usd, calls }] }`.
 - `GET /secrets` -> `{ secrets: [{ name, label, help, url, set, set_at }] }` (never a value, not even part of one);
   `PUT /secrets/:name` body `{ value }` -> `{ ok }`; `DELETE /secrets/:name` -> `{ ok }`. Known names: `finnhub` (quotes, company news), `twelvedata` (daily history),
+  `alphavantage` (Toronto end-of-day prices),
   `finra_client_id` + `finra_client_secret` (short-sale volume), `bluesky_handle` + `bluesky_app_password`.

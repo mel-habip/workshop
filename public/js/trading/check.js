@@ -1,6 +1,6 @@
 // One check in full: what it concluded, then every step in order. Web text is only ever escaped or set as textContent.
 import { api, esc, $, $$, attempt } from '../core.js';
-import { load, when, clock, cost, shares, count, dot, headlineOf, link, safeUrl, kv, back, empty, STATUS_WORD, BOOKS, POT, bookOf, cash, isReview, PROFESSOR_TAG } from './common.js';
+import { load, when, closeDay, clock, cost, shares, count, dot, headlineOf, link, safeUrl, kv, back, empty, STATUS_WORD, BOOKS, POT, bookOf, cash, isReview, isDaily, kindTag } from './common.js';
 
 const TYPES = {
   system: ['⚙️', 'System'], note: ['📝', 'Wrote'], thinking: ['💭', 'Thinking'], search: ['🔎', 'Searched'],
@@ -26,7 +26,7 @@ export async function renderCheck(body, [id]) {
     body.innerHTML = `
       ${back('#trade/feed', 'Feed')}
       <section class="card stack t-tight">
-        <div class="row t-top">${dot(c.status)}<b class="grow">${PROFESSOR_TAG} ${esc(headlineOf(c))}</b></div>
+        <div class="row t-top">${dot(c.status)}<b class="grow">${kindTag(c)}${esc(headlineOf(c))}</b></div>
         <p class="muted small">${esc([when(c.started_at), STATUS_WORD[c.status] ?? c.status, c.model].filter(Boolean).join(' · '))}</p>
         ${c.error ? `<p class="t-down t-wrap">${esc(c.error)}</p>` : ''}
         ${c.summary ? para(c.summary) : ''}
@@ -38,14 +38,14 @@ export async function renderCheck(body, [id]) {
   body.innerHTML = `
     ${back('#trade/feed', 'Feed')}
     <section class="card stack t-tight">
-      <div class="row t-top">${dot(c.status)}<b class="grow">${esc(headlineOf(c))}</b></div>
-      <p class="muted small">${esc([when(c.started_at), STATUS_WORD[c.status] ?? c.status, c.kind === 'manual' ? 'started by you' : 'scheduled', c.mode === 'research' ? 'research only (no orders)' : ''].filter(Boolean).join(' · '))}</p>
+      <div class="row t-top">${dot(c.status)}<b class="grow">${kindTag(c)}${esc(headlineOf(c))}</b></div>
+      <p class="muted small">${esc([when(c.started_at), STATUS_WORD[c.status] ?? c.status, c.kind === 'manual' ? 'started by you' : 'scheduled', c.mode === 'research' ? 'research only (no orders)' : '', isDaily(c) && c.equity_cad != null ? `Canada pot ${cash(c.equity_cad, 'cad')}` : ''].filter(Boolean).join(' · '))}</p>
       ${c.error ? `<p class="${c.status === 'error' ? 't-down' : 't-warn'} t-wrap">${esc(c.error)}</p>` : ''}
       ${c.summary ? para(c.summary) : ''}
     </section>
     ${block('What it concluded and why', c.conclusion)}
     ${block('Note to itself', c.handoff)}
-    <details class="card sec">
+    ${isDaily(c) ? '' : `<details class="card sec">
       <summary><h2 class="subtitle">Numbers</h2><span class="sec-hint">${esc(cost(c.cost_usd))}, ${esc(count(c.searches, 'search', 'searches'))}, ${esc(count(c.fetches, 'page'))}</span></summary>
       <div class="sec-body">
         ${kv([
@@ -56,7 +56,7 @@ export async function renderCheck(body, [id]) {
         ])}
         ${c.playbook_version ? `<a class="btn" href="#trade/playbook/${esc(c.playbook_version)}">Playbook v${esc(c.playbook_version)} used</a>` : ''}
       </div>
-    </details>
+    </details>`}
     <h2 class="subtitle">Everything it did (${events.length})</h2>
     <div class="card t-listcard" id="t-events">${events.length ? events.map(eventRow).join('') : empty('Nothing recorded for this check.')}</div>`;
 
@@ -140,7 +140,8 @@ function describe(e, d) {
     }
     case 'quotes': {
       const q = Object.entries(d.quotes ?? {});
-      return [q.map(([s]) => s).join(', ') || title, kv(q.map(([s, v]) => [s, cash(v?.price, bookOf(s))]))];
+      return [q.map(([s]) => s).join(', ') || title, `${kv(q.map(([s, v]) => [s, `${cash(v?.price, bookOf(s))}${v?.end_of_day ? `, close of ${closeDay(v.date)}` : ''}`]))}${
+        Object.entries(d.errors ?? {}).map(([s, why]) => `<p class="muted small t-wrap">${esc(s)}: ${esc(why)}</p>`).join('')}`];
     }
     case 'history':
       return [`${d.symbol}, last ${d.days} days`, para(`Looked at daily closing prices of ${d.symbol} for ${d.days} days.`)];
@@ -155,9 +156,11 @@ function describe(e, d) {
       const o = d.order ?? d;
       const no = o.status === 'rejected';
       const book = o.book ?? bookOf(o.symbol);
-      return [`${no ? 'Rejected: ' : ''}${o.side} ${shares(o.shares)} ${o.symbol}`, `
-        ${kv([['Side', o.side], ['Symbol', o.symbol], ['Shares', shares(o.shares)], ['Pot', `${POT[book]} (${o.currency ?? book.toUpperCase()})`], ['Price', o.price == null ? '-' : cash(o.price, book)], ...(o.fee ? [['Fee', cash(o.fee, book)]] : [])])}
+      const state = { rejected: 'Rejected: ', pending: 'Waiting: ', cancelled: 'Cancelled: ' }[o.status] ?? '';
+      return [`${state}${o.side} ${shares(o.shares)} ${o.symbol}`, `
+        ${kv([['Side', o.side], ['Symbol', o.symbol], ['Shares', shares(o.shares)], ['Pot', `${POT[book]} (${o.currency ?? book.toUpperCase()})`], ['Price', o.price != null ? cash(o.price, book) : o.status === 'pending' ? 'the next opening price' : '-'], ...(o.reserved_cash ? [['Reserved', cash(o.reserved_cash, book)]] : []), ...(o.settled_check ? [['Placed', when(o.placed_at)], ...(o.status === 'filled' ? [['Filled', when(o.at)]] : [])] : []), ...(o.fee ? [['Fee', cash(o.fee, book)]] : [])])}
         ${no ? `<p class="t-wrap t-warn">Rejected: ${esc(o.reject_reason)}</p>` : ''}
+        ${o.status === 'cancelled' ? `<p class="t-wrap t-warn">Cancelled: ${esc(o.cancel_reason)}</p>` : ''}
         ${o.thesis ? para(`Reason (thesis): ${o.thesis}`) : ''}${o.exit_plan ? para(`When it will sell: ${o.exit_plan}`) : ''}`];
     }
     case 'playbook':

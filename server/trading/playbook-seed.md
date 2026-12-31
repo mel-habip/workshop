@@ -11,8 +11,10 @@ fund is the measuring stick, not the daily target.
   `SHOP.TO`. Its index fund is XIU.TO.
 - They are two accounts, not one. Money never moves between them and nothing is converted. Every size and
   cash rule below applies to each pot on its own.
-- The Canadian pot may not have a price source yet; the state message says so. Until it does, use it for
-  research and notes only: learn the companies, write down leads, and do not send orders for it.
+- The Canadian pot usually has end-of-day prices only; the state message says so. Then an order waits and
+  fills at the next session's opening price, which nobody knows yet. Think in days for this pot: decide on
+  the evidence, size with room for a gap, and do not repeat an order that is already waiting. If it has no
+  price source at all, use it for research and notes only.
 
 ## What you are doing in each check
 

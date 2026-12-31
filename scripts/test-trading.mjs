@@ -309,7 +309,7 @@ await t('toronto prices: when they work, one unknown symbol changes nothing; a b
     await market.getQuotes(['ZZZ.TO']);
     status = 429;
     await market.getQuotes(['XIU.TO']);
-    assert.deepEqual(market.priceSource('cad'), { name: 'finnhub', ready: true, note: 'Toronto prices come from Finnhub.' });
+    assert.deepEqual(market.priceSource('cad'), { name: 'finnhub', ready: true, note: 'Toronto prices come from Finnhub.', pricing: 'live' });
   });
 });
 await t('toronto prices: no source without a Finnhub key', () => onDay(14, usOnly({ body: {} }), async (calls) => {
@@ -679,11 +679,14 @@ await t('api: summary has both markets, sources and pots', async () => {
   try { s = await get('summary'); } finally { delete process.env.TRADING_FAKE_NOW; }
   assert.deepEqual([s.status.markets.us.open, s.status.markets.tsx.open, s.status.any_open, s.status.mode], [true, false, true, 'trade']);
   for (const c of Object.values(s.status.markets)) assert.deepEqual(Object.keys(c).sort(), ['closes_at', 'next_open', 'now_et', 'open', 'reason']);
-  for (const p of [s.status.price_sources.usd, s.status.price_sources.cad, s.status.history_source]) assert.deepEqual(Object.keys(p).sort(), ['name', 'note', 'ready']);
+  for (const p of [s.status.price_sources.usd, s.status.price_sources.cad]) assert.deepEqual([Object.keys(p).sort().join(), p.pricing], ['name,note,pricing,ready', 'live']);
+  assert.deepEqual(Object.keys(s.status.history_source).sort(), ['name', 'note', 'ready']);
+  assert.equal(s.status.daily, null);
   for (const old of ['market', 'price_source']) assert.ok(!(old in s.status), old);
   assert.ok(!('account' in s));
   assert.deepEqual(s.accounts.map((a) => [a.book, a.currency, a.market, a.starting_cash, a.benchmark.symbol]), [['usd', 'USD', 'us', 5000, 'SPY'], ['cad', 'CAD', 'tsx', 5000, 'XIU.TO']]);
-  assert.deepEqual(Object.keys(s.accounts[0]).sort(), ['benchmark', 'book', 'cash', 'currency', 'day_change', 'equity', 'label', 'market', 'positions', 'priced_at', 'return_pct', 'started_at', 'starting_cash']);
+  assert.deepEqual(Object.keys(s.accounts[0]).sort(), ['benchmark', 'book', 'cash', 'currency', 'day_change', 'equity', 'label', 'market', 'pending', 'positions', 'priced_at', 'pricing', 'reserved_cash', 'return_pct', 'started_at', 'starting_cash', 'warnings']);
+  assert.deepEqual([s.accounts[1].pricing, s.accounts[1].pending, s.accounts[1].reserved_cash, s.accounts[1].warnings], ['live', [], 0, []]);
   assert.deepEqual(s.accounts[1].positions.map((p) => p.symbol), ['SHOP.TO']);
 });
 await t('api: orders, equity per pot and review checks', () => {
@@ -856,6 +859,346 @@ await t('holdings: a long list keeps the block short and never pushes out the in
   for (const s of ['SPY', 'XIU.TO', 'MSFT', 'SHOP.TO', 'QAA']) assert.ok(quotes[s], s);
   call('DELETE', 'holdings');
   assert.ok(!(await runCheck('2026-12-29T15:00:00Z', [finish])).told.includes('mel_holdings'));
+});
+
+// ---------- end-of-day prices for the Canadian pot ----------
+
+const daily = await import('../server/trading/daily.js');
+const AV_KEY = 'av9-secret-key-000111';
+const eastern = (date, time) => Date.parse(`${date}T${time}:00-05:00`); // these tests stay in winter time
+const slotAt = (date, time) => daily.dailySlot(new Date(eastern(date, time)));
+const checkOf = (id) => ({ ...tdb.prepare('SELECT * FROM checks WHERE id = ?').get(id) });
+const eventsOf = (id) => tdb.prepare('SELECT type, title, data FROM events WHERE check_id = ? ORDER BY seq').all(id).map((e) => ({ ...e, data: JSON.parse(e.data) }));
+const cancelReason = (id) => broker.getOrder(id).cancel_reason;
+
+/** A fresh account on end-of-day prices. `prices`: { 'SHOP.TRT': [[date, open, close], ...] or an answer body }. */
+function onDaily(prices, fn, watch = ['SHOP.TO']) {
+  tdb.exec("DELETE FROM bars; DELETE FROM positions; DELETE FROM orders; DELETE FROM equity; DELETE FROM holdings; DELETE FROM state WHERE key IN ('account', 'daily', 'daily_budget', 'daily_problem', 'watchlist', 'quotes');");
+  forget();
+  saveTradingSettings({ enabled: true, slippage_bps: 5 });
+  broker.startAccount({ usd: 5000, cad: 5000 });
+  setState('watchlist', watch);
+  const handler = (url) => {
+    const p = prices[new URL(url).searchParams.get('symbol')] ?? { 'Error Message': 'Invalid API call. Please retry or visit the documentation for TIME_SERIES_DAILY.' };
+    if (p.status) return p;
+    return { body: Array.isArray(p) ? { 'Meta Data': {}, 'Time Series (Daily)': Object.fromEntries(p.map(([date, open, close]) => [date, { '1. open': String(open), '2. high': String(Math.max(open, close)), '3. low': String(Math.min(open, close)), '4. close': String(close), '5. volume': '1' }]).reverse()) } : p };
+  };
+  return withProvider(handler, async (calls) => {
+    secrets.setSecret('alphavantage', AV_KEY);
+    mock.timers.enable({ apis: ['Date'], now: eastern('2026-12-29', '18:00') });
+    const waits = [];
+    const wait = async (ms) => { waits.push(ms); mock.timers.setTime(Date.now() + ms); };
+    const at = (date, time) => mock.timers.setTime(eastern(date, time));
+    const env = {
+      calls, waits, at, prices,
+      asked: () => calls.map((c) => new URL(c.url).searchParams.get('symbol')),
+      run: async (date, time = '18:00') => { at(date, time); return daily.dailyTick({ wait }); },
+      place: (o = {}) => broker.placeOrder({ symbol: 'SHOP.TO', side: 'buy', shares: 3, thesis: THESIS, exit_plan: 'Sell below 90.', pricing: 'daily', quote: market.lastCloses()[o.symbol ?? 'SHOP.TO'], now: new Date(), ...o }),
+    };
+    try { await fn(env); } finally {
+      mock.timers.reset();
+      saveTradingSettings({ enabled: false });
+      const stored = JSON.stringify(['state', 'events', 'checks', 'orders', 'bars'].map((x) => tdb.prepare(`SELECT * FROM ${x}`).all()));
+      assert.ok(!stored.includes(AV_KEY), 'the key is stored nowhere');
+    }
+  });
+}
+const XIU = [['2026-12-29', 50, 50], ['2026-12-30', 51, 51], ['2026-12-31', 52, 52], ['2027-01-04', 53, 53], ['2027-01-05', 53, 53], ['2027-01-06', 53, 53], ['2027-01-07', 53, 53]];
+const SHOP = [['2026-12-29', 99, 100], ['2026-12-30', 102, 104], ['2026-12-31', 106, 108], ['2027-01-04', 110, 112]];
+const base = () => ({ 'XIU.TRT': XIU, 'SHOP.TRT': SHOP });
+
+await t('daily: when the evening run tries', () => {
+  assert.equal(slotAt('2026-12-30', '17:59').session, '2026-12-29');
+  assert.deepEqual(slotAt('2026-12-30', '18:00'), { session: '2026-12-30', key: '2026-12-30 18:00', last: false });
+  assert.equal(slotAt('2026-12-30', '18:59').key, slotAt('2026-12-30', '18:00').key);
+  assert.equal(slotAt('2026-12-30', '23:59').key, '2026-12-30 23:00');
+  assert.equal(slotAt('2026-12-31', '00:00'), null);
+  assert.equal(slotAt('2026-12-31', '08:29'), null);
+  assert.deepEqual(slotAt('2026-12-31', '08:30'), { session: '2026-12-30', key: '2026-12-30 next morning', last: true });
+  assert.equal(slotAt('2027-01-01', '20:00').key, '2026-12-31 next morning'); // a holiday
+  assert.equal(slotAt('2027-01-04', '09:00').key, '2026-12-31 next morning'); // still the same single try
+});
+await t('daily: the pot is live, daily or unpriced depending on the keys', () => onDaily(base(), async () => {
+  const s = market.priceSource('cad');
+  assert.deepEqual([s.name, s.ready, s.pricing, market.priceSource('usd').pricing, market.potPricing('usd')], ['alphavantage', true, 'daily', 'live', 'live']);
+  secrets.setSecret('finnhub', KEY);
+  assert.equal(market.potPricing('cad'), 'daily'); // not known to cover Toronto
+  setState('source:quotes:cad:finnhub', { ok: true, at_ms: Date.now(), key_set_at: secrets.listSecrets()[0].set_at });
+  assert.equal(market.potPricing('cad'), 'live');
+  forget();
+  secrets.deleteSecret('alphavantage');
+  assert.equal(market.potPricing('cad'), 'live');
+  assert.equal(await daily.dailyTick(), null);
+}));
+await t('daily: bars are fetched as .TRT, kept as .TO, unfinished days dropped, and nothing is asked twice', () => onDaily({ ...base(), 'RCI-B.TRT': [['2026-12-29', 60, 61]] }, async ({ run, calls, asked }) => {
+  const id = await run('2026-12-29');
+  assert.deepEqual(asked(), ['XIU.TRT', 'SHOP.TRT', 'RCI-B.TRT']);
+  assert.ok(calls.every((c) => c.redirect === 'error' && !c.url.includes('outputsize')));
+  assert.deepEqual(tdb.prepare('SELECT symbol, date, open, close, source FROM bars ORDER BY symbol').all().map((r) => Object.values(r)),
+    [['RCI-B.TO', '2026-12-29', 60, 61, 'alphavantage'], ['SHOP.TO', '2026-12-29', 99, 100, 'alphavantage'], ['XIU.TO', '2026-12-29', 50, 50, 'alphavantage']]);
+  const c = checkOf(id);
+  assert.deepEqual([c.kind, c.status, c.headline, c.cost_usd, c.model_calls, c.equity_cad, c.equity_usd], ['daily', 'ok', 'Toronto close: 3 prices', 0, 0, 5000, null]);
+  assert.deepEqual(eventsOf(id).map((e) => e.type), ['quotes', 'system']);
+  assert.deepEqual(broker.getAccount().books.cad.benchmark, { symbol: 'XIU.TO', shares: 100, price: 50 });
+  assert.equal(await run('2026-12-29', '18:30'), null); // same try
+  assert.equal(await run('2026-12-29', '19:00'), null); // everything is there
+  assert.equal(calls.length, 3);
+  await run('2026-12-30', '10:00'); // the morning try has nothing to do, and does not take today's moving bar
+  assert.equal(calls.length, 3);
+}, ['SHOP.TO', 'RCI-B.TO', 'MSFT']));
+await t('daily: an order placed during the session fills at the next open, not that day, with slippage', () => onDaily(base(), async ({ run, at, place }) => {
+  await run('2026-12-29');
+  at('2026-12-30', '11:00');
+  const o = place();
+  assert.deepEqual([o.status, o.price, o.quote_price, o.placed_at, o.currency], ['pending', null, 100, '2026-12-30 16:00:00', 'CAD']);
+  near(o.reserved_cash, 306);
+  assert.equal(cashOf('cad'), 5000);
+  const first = checkOf(await run('2026-12-30'));
+  assert.deepEqual([broker.getOrder(o.id).status, first.orders], ['pending', 0]);
+  const id = await run('2026-12-31');
+  const f = broker.getOrder(o.id);
+  assert.deepEqual([f.status, f.quote_price, f.price, f.at, f.placed_at, f.reserved_cash, f.settled_check], ['filled', 106, 106.053, '2026-12-31 14:30:00', '2026-12-30 16:00:00', 0, id]);
+  near(cashOf('cad'), 5000 - 3 * 106.053);
+  assert.deepEqual([checkOf(id).headline, checkOf(id).orders], ['Toronto close: 2 prices, 1 order filled', 1]);
+  assert.equal(eventsOf(id).find((e) => e.type === 'order').data.order.id, o.id);
+  near(checkOf(id).equity_cad, 5000 - 3 * 106.053 + 3 * 108);
+  assert.deepEqual(tdb.prepare("SELECT at, benchmark_value FROM equity WHERE book = 'cad' ORDER BY id").all().map((r) => Object.values(r)), [['2026-12-29 21:00:00', 5000], ['2026-12-30 21:00:00', 5100], ['2026-12-31 21:00:00', 5200]]);
+}));
+await t('daily: placed after the close or before the bell fills at the next open; at 09:30 sharp it has to wait a day', () => onDaily(base(), async ({ run, at, place }) => {
+  await run('2026-12-29');
+  at('2026-12-29', '20:00');
+  const evening = place({ shares: 1 });
+  at('2026-12-30', '09:29');
+  const before = place({ shares: 1 });
+  at('2026-12-30', '09:30');
+  const bell = place({ shares: 1 });
+  await run('2026-12-30');
+  assert.deepEqual([evening, before, bell].map((o) => [broker.getOrder(o.id).status, broker.getOrder(o.id).quote_price]), [['filled', 102], ['filled', 102], ['pending', 100]]);
+  assert.throws(() => broker.settlePending(bell.id, { open: 1, opens_at: market.sessionOpen('2026-12-30') }), /after it was placed/);
+  await run('2026-12-31');
+  assert.equal(broker.getOrder(bell.id).quote_price, 106);
+}));
+await t('daily: days the laptop was off are caught up at the right open', () => onDaily(base(), async ({ run, at, place }) => {
+  await run('2026-12-29');
+  at('2026-12-29', '20:00');
+  const o = place();
+  await run('2027-01-04');
+  assert.deepEqual([broker.getOrder(o.id).quote_price, broker.getOrder(o.id).at], [102, '2026-12-30 14:30:00']);
+}));
+await t('daily: waiting buys reserve their cash, waiting sells their shares, and an order needs a known price', () => onDaily(base(), async ({ run, at, place }) => {
+  assert.match(place().reject_reason, /no closing price for SHOP.TO yet/);
+  await run('2026-12-29');
+  at('2026-12-29', '20:00');
+  assert.equal(place({ shares: undefined, dollars: 3000 }).status, 'pending');
+  assert.match(place({ shares: 25 }).reject_reason, /not reserved for waiting orders/);
+  near(broker.valuation(market.lastCloses()).cad.reserved_cash, 3000, 0.02);
+  const last = place({ shares: 19 });
+  assert.equal(last.status, 'pending');
+  assert.match(place({ side: 'sell', shares: 1 }).reject_reason, /no SHOP.TO shares to sell/);
+  await run('2026-12-30');
+  const held = broker.sellableShares('SHOP.TO');
+  assert.equal(place({ side: 'sell', shares: 20 }).status, 'pending');
+  assert.match(place({ side: 'sell', shares: held }).reject_reason, /in waiting sell orders/);
+  assert.equal(place({ side: 'sell', shares: broker.sellableShares('SHOP.TO') }).status, 'pending');
+  assert.match(place({ side: 'sell', shares: 1 }).reject_reason, /already covered/);
+  assert.equal(place({ symbol: 'XIU.TO', shares: 1, thesis: 'short' }).status, 'rejected');
+  await run('2026-12-31');
+  assert.equal(tdb.prepare('SELECT COUNT(*) AS n FROM positions').get().n, 0);
+}));
+await t('daily: an open that costs more than the cash rejects the order whole', () => onDaily({ ...base(), 'SHOP.TRT': [['2026-12-29', 99, 100], ['2026-12-30', 125, 126]] }, async ({ run, at, place }) => {
+  await run('2026-12-29');
+  at('2026-12-29', '20:00');
+  const o = place({ shares: 45 });
+  const id = await run('2026-12-30');
+  const r = broker.getOrder(o.id);
+  assert.deepEqual([r.status, r.price, r.amount, r.shares, r.reserved_cash], ['rejected', null, 0, 45, 0]);
+  assert.match(r.reject_reason, /would cost \$5627\.81 CAD, but there is only \$5000\.00/);
+  assert.equal(cashOf('cad'), 5000);
+  assert.equal(checkOf(id).headline, 'Toronto close: 2 prices, 1 order rejected');
+}));
+await t('daily: an order without a price for 5 sessions is cancelled', () => {
+  const prices = base();
+  return onDaily(prices, async ({ run, at, place }) => {
+    await run('2026-12-29');
+    at('2026-12-30', '11:00'); // counts from 12-31
+    const o = place();
+    delete prices['SHOP.TRT'];
+    for (const day of ['2026-12-30', '2026-12-31', '2027-01-04', '2027-01-05', '2027-01-06']) await run(day);
+    assert.equal(broker.getOrder(o.id).status, 'pending');
+    const id = await run('2027-01-07');
+    assert.equal(broker.getOrder(o.id).status, 'cancelled');
+    assert.match(cancelReason(o.id), /No price arrived for SHOP.TO in 5 Toronto trading days/);
+    assert.equal(checkOf(id).headline, 'Toronto close: 1 price, 1 order cancelled');
+    assert.equal(broker.valuation({}).cad.reserved_cash, 0);
+  });
+});
+await t('daily: a jump of more than 40% is not trusted: no fill, old value kept, flagged once a day, order in the end cancelled', () => {
+  const prices = { ...base(), 'SHOP.TRT': [['2026-12-29', 99, 100], ['2026-12-30', 101, 100], ['2026-12-31', 50, 51], ['2027-01-04', 50, 52], ['2027-01-05', 50, 52], ['2027-01-06', 50, 52], ['2027-01-07', 50, 52]] };
+  return onDaily(prices, async ({ run, at, place, calls }) => {
+    await run('2026-12-29');
+    at('2026-12-29', '20:00');
+    place({ shares: 10 });
+    await run('2026-12-30');
+    at('2026-12-30', '20:00');
+    const o = place({ side: 'sell', shares: 5 });
+    const id = await run('2026-12-31');
+    assert.equal(broker.getOrder(o.id).status, 'pending');
+    assert.equal(market.lastCloses()['SHOP.TO'].price, 100);
+    const flagged = eventsOf(id).filter((e) => e.type === 'error');
+    assert.equal(flagged.length, 1);
+    assert.match(flagged[0].data.message, /split or bad data is suspected/);
+    const cad = (await get('summary')).accounts[1];
+    assert.match(cad.warnings[0], /SHOP.TO went from \$100\.00 \(2026-12-30\) to \$51\.00/);
+    assert.equal(cad.positions[0].price, 100);
+    const n = calls.length;
+    await run('2026-12-31', '19:00');
+    assert.equal(calls.length, n); // not asked again the same day
+    assert.match(daily.orderHold('SHOP.TO'), /takes no orders/);
+    assert.match(place({ hold: daily.orderHold('SHOP.TO') }).reject_reason, /looks wrong/);
+    for (const day of ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07']) await run(day);
+    assert.match(cancelReason(o.id), /could not be trusted for 5 trading days/);
+    assert.equal(market.lastCloses()['SHOP.TO'].price, 100);
+  });
+});
+await t('daily: one bad day is skipped, and a symbol nothing depends on settles at its new level', () => {
+  const bar = (date, open, close) => ({ date, open, close });
+  const before = bar('2026-12-29', 100, 100);
+  const glitch = daily.screenBars([before, bar('2026-12-30', 5, 5), bar('2026-12-31', 101, 102)], before);
+  assert.deepEqual([glitch.good.map((b) => b.close), glitch.suspect], [[102], null]);
+  assert.equal(daily.screenBars([bar('2026-12-30', 141, 100)], before).suspect.price, 141);
+  assert.equal(daily.screenBars([bar('2026-12-30', 140, 60)], before).suspect, null);
+  assert.deepEqual(daily.screenBars([before, bar('2026-12-30', 20, 20), bar('2026-12-31', 21, 21)]).good.map((b) => b.close), [20, 21]);
+  return onDaily({ ...base(), 'SHOP.TRT': [['2026-12-29', 99, 100], ['2026-12-30', 50, 51], ['2026-12-31', 50, 52]] }, async ({ run }) => {
+    await run('2026-12-29');
+    await run('2026-12-30');
+    assert.equal(daily.potWarnings('cad').length, 1);
+    await run('2026-12-31');
+    assert.deepEqual([daily.potWarnings('cad'), market.lastCloses()['SHOP.TO'].price, market.lastCloses()['SHOP.TO'].prev_close], [[], 52, 51]);
+  });
+});
+const letters = (i) => String.fromCharCode(65 + Math.floor(i / 26), 65 + (i % 26));
+await t('daily: at most 22 lookups a day, 13 seconds apart, the important ones first', () => {
+  const list = Array.from({ length: 30 }, (_, i) => `W${letters(i)}`);
+  const prices = { ...base(), 'POS.TRT': SHOP, ...Object.fromEntries(list.map((s) => [`${s}.TRT`, SHOP])) };
+  return onDaily(prices, async ({ run, at, asked, waits, place }) => {
+    call('POST', 'holdings', { symbol: 'HELD.TO' });
+    call('POST', 'holdings', { symbol: 'AAPL' });
+    at('2026-12-29', '17:00');
+    place({ symbol: 'ZZ.TO', shares: 1, quote: { price: 10, at: '2026-12-28 21:00:00' } });
+    tdb.prepare("INSERT INTO positions (symbol, book, shares, avg_cost) VALUES ('POS.TO', 'cad', 1, 100), ('MSFT', 'usd', 1, 100)").run();
+    const id = await run('2026-12-29');
+    assert.deepEqual(asked().slice(0, 4), ['XIU.TRT', 'POS.TRT', 'ZZ.TRT', 'WAA.TRT']);
+    assert.equal(asked().length, 22);
+    assert.ok(waits.length >= 21 && waits.slice(-21).every((ms) => ms === daily.SPACING_MS), String(waits));
+    assert.match(checkOf(id).summary, /12 symbols still to fetch/);
+    assert.deepEqual(daily.dailyStatus(), { last_run_at: daily.dailyStatus().last_run_at, last_bar_date: '2026-12-29', used_today: 22, budget_per_day: 22 });
+    assert.equal(await run('2026-12-29', '19:00'), null);
+    assert.equal(asked().length, 22);
+    await run('2026-12-30', '08:30'); // a new day's lookups finish the list, Mel's holdings last
+    assert.equal(asked().at(-1), 'HELD.TRT');
+    assert.ok(!asked().includes('AAPL.TRT'));
+  }, list.map((s) => `${s}.TO`));
+});
+await t('daily: a day that is not published yet costs one lookup, and the morning try takes what there is', () => {
+  const prices = { 'XIU.TRT': XIU.slice(0, 1), 'SHOP.TRT': SHOP.slice(0, 2) };
+  return onDaily(prices, async ({ run, asked }) => {
+    await run('2026-12-29');
+    assert.equal(await run('2026-12-30'), null);
+    assert.equal(await run('2026-12-30', '19:10'), null);
+    assert.deepEqual(asked().slice(2), ['XIU.TRT', 'XIU.TRT']);
+    const id = await run('2026-12-31', '08:30');
+    assert.equal(checkOf(id).headline, 'Toronto close: 1 price');
+  });
+});
+for (const [name, body, pattern] of [['Note', { Note: `Thank you, key ${AV_KEY}: 25 requests per day` }, /free limit/], ['Information', { Information: `We have detected your API key as ${AV_KEY}` }, /free limit/],
+  ['bad key', { 'Error Message': `the parameter apikey ${AV_KEY} is invalid or missing.` }, /did not accept the saved key/], ['server error', { status: 500, body: { x: AV_KEY } }, /had a problem/]]) {
+  await t(`alpha vantage: a ${name} answer is explained in our own words and never repeats the key`, () => onDaily({ 'XIU.TRT': body, 'SHOP.TRT': SHOP }, async ({ run, asked }) => {
+    await assert.rejects(market.fetchDailyBars('alphavantage', 'XIU.TO', '2026-12-29'), (e) => pattern.test(e.message) && !JSON.stringify([e.message, e.stack, { ...e }]).includes(AV_KEY) && !/https?:/.test(e.message));
+    asked();
+    await run('2026-12-29');
+    const source = market.priceSource('cad');
+    if (name === 'server error') return assert.deepEqual([asked().length, source.ready], [3, true]); // the others are still tried
+    assert.equal(asked().length, 2); // the first one stops the run
+    assert.match(source.note, pattern);
+    assert.equal(source.ready, name !== 'bad key');
+    await run('2026-12-29', '19:00');
+    assert.equal(asked().length, name === 'bad key' ? 3 : 2); // a used-up day is not tried again
+    mock.timers.setTime(Date.now() + 60000);
+    secrets.setSecret('alphavantage', `${AV_KEY}-new`);
+    assert.equal(market.priceSource('cad').ready, true);
+  }));
+}
+await t('alpha vantage: an unreachable service gives up after two tries, and its address is in no message', () => onDaily(base(), async ({ run }) => {
+  let n = 0;
+  globalThis.fetch = async (url) => { n++; throw new Error(`connect failed ${url}`); };
+  assert.equal(await run('2026-12-29'), null);
+  assert.equal(n, 2);
+  assert.match(market.priceSource('cad').note, /Last try: Alpha Vantage could not be reached/);
+}, ['AAA.TO', 'BBB.TO', 'CCC.TO']));
+await t('alpha vantage: a symbol it does not know is quiet and asked once a day', () => onDaily(base(), async ({ run, asked }) => {
+  const id = await run('2026-12-29');
+  assert.ok(!eventsOf(id).some((e) => e.type === 'error'));
+  assert.match(eventsOf(id)[0].data.errors['NOPE.TO'], /no prices/);
+  await run('2026-12-29', '19:00');
+  assert.equal(asked().filter((s) => s === 'NOPE.TRT').length, 1);
+}, ['NOPE.TO', 'SHOP.TO']));
+await t('daily: history and quotes read what is stored, labelled as a close', () => onDaily(base(), async ({ run, calls }) => {
+  await assert.rejects(market.getHistory('SHOP.TO'), /Add it to the watchlist; prices arrive this evening/);
+  await run('2026-12-30');
+  const n = calls.length;
+  const h = await market.getHistory('SHOP.TO');
+  assert.deepEqual([h.source, h.bars], ['alphavantage', [{ date: '2026-12-29', close: 100 }, { date: '2026-12-30', close: 104 }]]);
+  const { quotes, errors } = await market.getQuotes(['SHOP.TO', 'ENB.TO']);
+  assert.deepEqual(quotes['SHOP.TO'], { price: 104, prev_close: 100, at: '2026-12-30 21:00:00', source: 'alphavantage', end_of_day: true, date: '2026-12-30', note: 'Closing price of 2026-12-30, not a live price.' });
+  assert.match(errors['ENB.TO'], /this evening/);
+  assert.equal(calls.length, n);
+  assert.deepEqual(Object.keys(market.cachedQuotes()).sort(), ['SHOP.TO', 'XIU.TO']);
+}));
+await t('daily: a whole day with the worker, on made-up prices: places, sees, cancels, fills', async () => {
+  tdb.exec("DELETE FROM bars; DELETE FROM positions; DELETE FROM orders; DELETE FROM equity; DELETE FROM state WHERE key IN ('account', 'daily', 'daily_budget', 'watchlist', 'quotes');");
+  process.env.TRADING_FAKE_DAILY = '1';
+  saveTradingSettings({ enabled: true });
+  setState('watchlist', ['SHOP.TO', 'ENB.TO']);
+  const evening = async (iso) => { process.env.TRADING_FAKE_NOW = iso; try { return await daily.dailyTick(); } finally { delete process.env.TRADING_FAKE_NOW; } };
+  try {
+    broker.startAccount({ usd: 5000, cad: 5000 });
+    assert.ok(await evening('2026-12-28T23:00:00Z')); // Toronto was closed on the 28th: this catches up on the 24th
+    const a = await runCheck('2026-12-29T15:00:00Z', [buy('SHOP.TO'), buy('ENB.TO')], [['cancel_order', { order_id: 2, reason: 'Changed my mind.' }], ['cancel_order', { order_id: 99, reason: 'x' }]], [finish]);
+    assert.deepEqual([a.check.mode, a.check.orders, ...a.orders.map((o) => o.status)], ['trade', 0, 'pending', 'cancelled']);
+    assert.match(a.told, /Prices in this pot are end-of-day[\s\S]*Can trade: orders can be placed at any hour/);
+    assert.match(a.told, /SHOP\.TO closed at \$[\d.]+ CAD on 2026-12-24 \([^)]*not a live price\)/);
+    const results = asked[1].messages.at(-1).content.map((c) => c.content);
+    assert.match(results[0], /^Accepted, pending: order #1, buy [\d.]+ SHOP\.TO\. It fills at the next Toronto open/);
+    assert.match(JSON.stringify(asked[2].messages.at(-1)), /Order #2 .* is cancelled[\s\S]*There is no order #99/);
+    assert.deepEqual(eventsOf(a.check.id).filter((e) => e.type === 'order').map((e) => e.data.order.status), ['pending', 'pending', 'cancelled']);
+    assert.ok(!tdb.prepare("SELECT 1 FROM equity WHERE book = 'cad' AND check_id = ?").get(a.check.id), 'the evening run draws the chart');
+    const b = await runCheck('2026-12-29T16:00:00Z', [finish]);
+    assert.match(b.told, /Waiting orders[^\n]*\n- #1 buy [\d.]+ SHOP\.TO, placed 2026-12-29 15:00:00 UTC, reserves \$[\d.]+ CAD\. Reason: Earnings beat/);
+    assert.match(b.told, /reserved for waiting orders, so \$[\d,.]+ CAD is free/);
+    assert.match(b.told, /Look at SHOP\.TO next/); // the evening run did not swallow the note
+    const night = await runCheck('2026-12-29T03:00:00Z', [buy('SHOP.TO'), buy('MSFT')], [finish]);
+    assert.deepEqual([night.check.mode, ...night.orders.map((o) => o.status)], ['trade', 'pending', 'rejected']);
+
+    process.env.TRADING_FAKE_NOW = '2026-12-29T16:05:00Z';
+    const s = await get('summary');
+    assert.deepEqual([s.accounts[1].pricing, s.accounts[1].pending.map((o) => o.id), s.accounts[1].priced_at, s.last_check.kind], ['daily', [1, 3], '2026-12-24', 'manual']);
+    assert.ok(s.accounts[1].reserved_cash > 990 && s.accounts[1].reserved_cash <= 1000);
+    assert.deepEqual(Object.keys(s.status.daily).sort(), ['budget_per_day', 'last_bar_date', 'last_run_at', 'used_today']);
+    assert.deepEqual(get('orders', {}, 'status=pending').orders.map((o) => [o.id, o.status]), [[3, 'pending'], [1, 'pending']]);
+    delete process.env.TRADING_FAKE_NOW;
+
+    assert.ok(await evening('2026-12-29T23:00:00Z'));
+    assert.deepEqual([broker.getOrder(1).status, broker.getOrder(3).status], ['pending', 'filled']); // #3 was placed the night before
+    const id = await evening('2026-12-30T23:00:00Z');
+    assert.equal(broker.getOrder(1).status, 'filled');
+    const listed = get('checks').checks[0];
+    assert.deepEqual([listed.id, listed.kind, listed.orders, listed.cost_usd], [id, 'daily', 1, 0]);
+    assert.ok(get('checks/:id', { id }).events.some((e) => e.type === 'order' && e.data.order.status === 'filled'));
+  } finally {
+    delete process.env.TRADING_FAKE_DAILY;
+    delete process.env.TRADING_FAKE_NOW;
+    saveTradingSettings({ enabled: false });
+  }
 });
 
 // ---------- the end ----------

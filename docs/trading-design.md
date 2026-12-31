@@ -71,7 +71,9 @@ $2 to $9 for the worker, in line with the table.
   needs a key. Chosen: **Finnhub** free key for live quotes (60 a minute, personal use) and **Twelve Data** free
   key for daily history (800 requests a day). Both are saved from the phone under Trade > Sources. Until a price
   key is saved the bot runs in "research only" mode: it reads and takes notes but cannot trade.
-- **Toronto prices: open question.** The free plans above cover US stocks only (confirmed with Mel's keys on
+- **Toronto prices: end-of-day for now (Mel, 2026-12-31).** Alpha Vantage's free key gives daily prices for
+  Toronto (25 lookups a day). A Canadian order waits and fills at the next session's opening price, so the bot
+  never trades at a price it has already seen. Live prices remain open: The free plans above cover US stocks only (confirmed with Mel's keys on
   2026-12-31: Finnhub and Twelve Data both refuse `.TO` symbols). Until a source is connected the Canadian pot is research-only.
   Options: Mel's Interactive Brokers account (official connection; needs its gateway program on the laptop and a
   TSX data subscription of roughly CAD 9-20 a month), a Questrade account (free API for customers, and Questrade is a likely real broker later), EODHD at
@@ -103,6 +105,8 @@ $2 to $9 for the worker, in line with the table.
 - A full record of every check from the first one, and the Trade tab: overview of both pots, feed, check detail
   down to raw page text, notebook with revision history, trades, playbook versions with diffs, spending, sources.
 - Write-only storage for source keys, kept out of backups and exports.
+- My holdings: Mel's real positions, typed in or imported from a broker's CSV file, which the bot follows first
+  and flags notes about. No broker is connected and the bot cannot trade them.
 - The professor's review: `scripts/professor.mjs` prints the week for a Claude session to judge and hands in the
   new playbook (`docs/professor-review.md`).
 
@@ -111,10 +115,9 @@ run on the laptop or with real price keys. Tests so far used made-up prices on t
 
 ## Not built yet (suggested order)
 
-1. A Toronto price source (needs Mel's pick, below).
-2. Backtesting on past prices only, with slippage.
-3. Splits and dividends.
-4. Optional local sandbox (bubblewrap) on the laptop.
+1. Backtesting on past prices only, with slippage.
+2. Splits and dividends.
+3. Optional local sandbox (bubblewrap) on the laptop.
 
 ## Mel's answers (2026-12-30)
 
@@ -124,8 +127,9 @@ New York, no fees; hosted sandbox accepted.
 
 ## Open questions for Mel
 
-1. **Toronto prices:** which of the options under "Data sources"? Free end-of-day prices would let the Canadian
-   pot trade once a day at the close; live prices need Questrade or about US$20-30 a month.
+1. **Interactive Brokers for live Toronto prices?** Looked at 2026-12-31: the simple gateway needs a login with
+   phone approval every day; the automated one is heavy for the laptop and not IBKR-supported; IBKR's data rules
+   on AI use are unclear. Left out unless Mel decides otherwise.
 2. **Twelve Data small print:** its free plan says "internal, non-display use". Prices from it appear only in
    Mel's own private app. Finnhub alone is enough to trade; Twelve Data adds price history.
 3. **Options and short selling:** left out. Wanted later?

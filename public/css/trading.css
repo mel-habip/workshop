@@ -8,6 +8,7 @@
 .t-tag { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 700; line-height: 18px; vertical-align: 1px; text-transform: uppercase; letter-spacing: 0.04em; }
 .t-tag.kind { color: var(--protein); }
 .t-tag.prof { color: var(--fat); background: color-mix(in srgb, var(--fat) 18%, transparent); }
+.t-tag.daily { color: var(--protein); background: color-mix(in srgb, var(--protein) 18%, transparent); }
 .t-tag.buy, .t-tag.add { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .t-tag.sell { color: var(--protein); background: color-mix(in srgb, var(--protein) 18%, transparent); }
 .t-tag.error { color: var(--danger); background: color-mix(in srgb, var(--danger) 18%, transparent); }

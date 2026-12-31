@@ -52,9 +52,9 @@ function brief() {
     out.push(own.map((x) => `${x.symbol}${x.name ? ` (${one(x.name, 40)})` : ''}`).join(', ') || 'none entered');
   }
 
-  h('Orders in the period (filled and rejected)');
+  h('Orders in the period (Canadian orders wait as pending and fill at the next opening price)');
   for (const o of all(`SELECT * FROM orders WHERE at >= datetime('now', ?) ORDER BY id`, since)) {
-    out.push(`- #${o.id} ${o.at} ${o.status} ${o.side} ${o.shares} ${o.symbol} @ ${money(o.price ?? o.quote_price)}${o.realized_pnl != null ? `, realised ${money(o.realized_pnl)}` : ''}${o.reject_reason ? ` REJECTED: ${one(o.reject_reason, 160)}` : ''}`,
+    out.push(`- #${o.id} ${o.at} ${o.status} ${o.side} ${o.shares} ${o.symbol} @ ${money(o.price ?? o.quote_price)}${o.realized_pnl != null ? `, realised ${money(o.realized_pnl)}` : ''}${o.reject_reason ? ` REJECTED: ${one(o.reject_reason, 160)}` : ''}${o.cancel_reason ? ` CANCELLED: ${one(o.cancel_reason, 160)}` : ''}`,
       `  thesis: ${one(o.thesis, 500)}`, ...(o.exit_plan ? [`  exit plan: ${one(o.exit_plan, 300)}`] : []));
   }
 
@@ -73,7 +73,7 @@ function brief() {
   for (const r of all(`SELECT id, started_at, mode, headline, conclusion FROM checks WHERE status = 'ok' AND started_at >= datetime('now', ?) ORDER BY id`, since)) {
     out.push(`- #${r.id} ${r.started_at} (${r.mode}) ${one(r.headline, 160)} :: ${one(r.conclusion, 420)}`);
   }
-  const hand = get(`SELECT handoff FROM checks WHERE status = 'ok' AND kind != 'review' ORDER BY id DESC LIMIT 1`);
+  const hand = get(`SELECT handoff FROM checks WHERE status = 'ok' AND kind NOT IN ('review', 'daily') ORDER BY id DESC LIMIT 1`);
   out.push('Latest note to itself:', one(hand?.handoff, 1500));
 
   h('What it read most (domains)');

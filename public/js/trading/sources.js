@@ -1,6 +1,6 @@
 // Keys for data sources (write-only) and what the bot can and cannot read.
 import { api, esc, $, toast, attempt, confirmSheet } from '../core.js';
-import { load, day, safeUrl, empty, BOOKS, CUR, POT } from './common.js';
+import { load, day, closeDay, safeUrl, empty, BOOKS, CUR, POT } from './common.js';
 
 const ready = (ok) => `<span class="small ${ok ? 't-up' : 't-warn'}">${ok ? 'Ready' : 'Not connected'}</span>`;
 const sourceRow = (title, ok, lines) => `
@@ -9,12 +9,15 @@ const sourceRow = (title, ok, lines) => `
 
 const SIGNAL_KEYS = /^(finra|bluesky)_/;
 
-function priceRows(status) {
+function priceRows(status, secrets) {
   return BOOKS.map((b) => {
     const p = status.price_sources?.[b];
     if (!p) return '';
-    return sourceRow(`${POT[b]} prices (${CUR[b]})${p.name ? `: ${p.name}` : ''}`, p.ready,
-      [p.note, b === 'cad' && !p.ready ? 'The Canadian pot is research only until a TSX price source is connected.' : '']);
+    const name = secrets.find((s) => s.name === p.name)?.label ?? p.name;
+    const d = p.pricing === 'daily' ? status.daily : null;
+    return sourceRow(`${POT[b]} prices (${CUR[b]})${name ? `: ${name}` : ''}`, p.ready,
+      [p.note, b === 'cad' && !p.ready ? 'The Canadian pot is research only until a TSX price source is connected.' : '',
+        d ? `${d.last_bar_date ? `Newest close: ${closeDay(d.last_bar_date)}. ` : ''}${d.used_today} of ${d.budget_per_day} lookups used today.` : '']);
   }).join('');
 }
 const signalRows = (status) => (status.signals ?? []).map((s) => sourceRow(s.label, s.ready, [s.ready ? '' : s.note])).join('');
@@ -47,7 +50,7 @@ export async function render(body) {
     ${secrets.map(keyForm).join('')}`;
   body.innerHTML = `
     <p class="small muted">A saved key is never shown again. It is kept out of backups and exports.</p>
-    ${group('Prices', priceRows(summary.status), res.secrets.filter((s) => !SIGNAL_KEYS.test(s.name)))}
+    ${group('Prices', priceRows(summary.status, res.secrets), res.secrets.filter((s) => !SIGNAL_KEYS.test(s.name)))}
     ${group('Crowd signals', signalRows(summary.status), res.secrets.filter((s) => SIGNAL_KEYS.test(s.name)))}
     <section class="card stack t-tight">
       <h2 class="subtitle">What it reads</h2>

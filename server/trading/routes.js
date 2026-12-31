@@ -3,8 +3,9 @@
 import { tdb, tradingDbPath, rawDbPath, tradingSettings, saveTradingSettings, readRaw, currentPlaybook, plain } from './db.js';
 import { traderSpend, hasTraderCredentials } from './ai.js';
 import { signalSources } from './signals.js';
-import { marketClocks, potMarkets, historySource, cachedQuotes } from './market.js';
-import { BOOKS, bookOf, orderOut, getAccount, valuation } from './broker.js';
+import { marketClocks, potMarkets, potPricing, historySource, cachedQuotes } from './market.js';
+import { BOOKS, bookOf, orderOut, pendingOrders, getAccount, valuation } from './broker.js';
+import { dailyStatus, potWarnings } from './daily.js';
 import { getDoc, searchDocs, kindCounts } from './memory.js';
 import { holdingsOut, holdingsCount, saveHolding, changeHolding, deleteHolding, clearHoldings, importHoldings } from './holdings.js';
 import { listSecrets, setSecret, deleteSecret } from './secrets.js';
@@ -26,17 +27,23 @@ function accountsOut() {
     // Day change: against the last recorded value before the day of the newest snapshot.
     const lastPoint = tdb.prepare('SELECT at FROM equity WHERE book = ? ORDER BY id DESC LIMIT 1').get(book);
     const prev = lastPoint ? tdb.prepare('SELECT equity FROM equity WHERE book = ? AND date(at) < date(?) ORDER BY id DESC LIMIT 1').get(book, lastPoint.at) : null;
+    const pricing = potPricing(book);
+    const own = Object.entries(quotes).filter(([symbol]) => bookOf(symbol) === book).map(([, q]) => q);
     return {
-      book, currency, label, market,
+      book, currency, label, market, pricing,
       started_at: acct.started_at,
       starting_cash: v.starting_cash,
       cash: v.cash,
+      reserved_cash: v.reserved_cash,
       equity: v.equity,
       return_pct: change(v.equity),
       day_change: prev ? v.equity - prev.equity : null,
       benchmark: v.benchmark_value != null ? { symbol: v.benchmark_symbol, value: v.benchmark_value, return_pct: change(v.benchmark_value) } : null,
       positions: v.positions,
-      priced_at: Object.entries(quotes).filter(([symbol]) => bookOf(symbol) === book).map(([, q]) => q.at).sort().pop() ?? null,
+      pending: pendingOrders(book),
+      warnings: potWarnings(book),
+      // End-of-day prices: the date of the newest close behind the value. Live prices: the time of the newest quote.
+      priced_at: (pricing === 'daily' && v.close_date) || (own.map((q) => (pricing === 'daily' ? q.date : q.at)).sort().pop() ?? null),
     };
   });
 }
@@ -61,7 +68,7 @@ async function summary() {
   const running = runningCheck();
   const pb = currentPlaybook();
   const count = (sql) => tdb.prepare(sql).get().n;
-  const last = tdb.prepare(`SELECT * FROM checks WHERE status != 'running' AND kind != 'review' ORDER BY id DESC LIMIT 1`).get();
+  const last = tdb.prepare(`SELECT * FROM checks WHERE status != 'running' AND kind NOT IN ('review', 'daily') ORDER BY id DESC LIMIT 1`).get();
   return {
     settings,
     status: {
@@ -74,6 +81,7 @@ async function summary() {
       ai_ready: hasTraderCredentials(),
       price_sources: { usd: pots.usd.source, cad: pots.cad.source },
       history_source: historySource(),
+      daily: dailyStatus(),
       signals: signalSources().map(({ name, label, ready, note }) => ({ name, label, ready, note })),
     },
     accounts: accountsOut(),
@@ -183,7 +191,8 @@ export function registerTradingRoutes(route, { HttpError, bad, notFound, reqId, 
 
   route('GET', '/api/trading/orders', ({ query }) => {
     const before = int(query.get('before'), Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER);
-    return { orders: tdb.prepare('SELECT * FROM orders WHERE id < ? ORDER BY id DESC LIMIT ?').all(before, int(query.get('limit'), 100, 1, 500)).map(orderOut) };
+    const status = ['filled', 'rejected', 'pending', 'cancelled'].includes(query.get('status')) ? query.get('status') : null;
+    return { orders: tdb.prepare('SELECT * FROM orders WHERE id < ? AND (? IS NULL OR status = ?) ORDER BY id DESC LIMIT ?').all(before, status, status, int(query.get('limit'), 100, 1, 500)).map(orderOut) };
   });
 
   route('GET', '/api/trading/equity', ({ query }) => {

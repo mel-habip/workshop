@@ -1,6 +1,6 @@
 // Feed of every check, newest first.
 import { api, esc, $, $$, attempt } from '../core.js';
-import { when, cost, count, cash, BOOKS, dot, headlineOf, isReview, checkHref, PROFESSOR_TAG, empty } from './common.js';
+import { when, cost, count, cash, BOOKS, dot, headlineOf, isReview, isDaily, checkHref, kindTag, empty } from './common.js';
 
 // Filtering happens on the server (status=trades | problems), so paging stays correct.
 const FILTERS = {
@@ -62,7 +62,7 @@ function row(c) {
     c.searches ? count(c.searches, 'search', 'searches') : '',
     c.fetches ? count(c.fetches, 'page') : '',
     c.orders ? count(c.orders, 'order') : '',
-    review ? '' : cost(c.cost_usd),
+    review || isDaily(c) ? '' : cost(c.cost_usd),
     pots,
   ].filter(Boolean).join(' · ');
   const problem = c.status === 'error' || c.status === 'skipped';
@@ -70,7 +70,7 @@ function row(c) {
     <a class="list-item t-item t-top ${problem ? `t-${esc(c.status)}` : ''}" href="${checkHref(c)}">
       ${dot(c.status)}
       <span class="grow">
-        <span class="t-clamp">${problem ? `<b class="t-tag ${esc(c.status)}">${c.status === 'error' ? 'Error' : 'Skipped'}</b> ` : ''}${review ? `${PROFESSOR_TAG} ` : ''}${esc(headlineOf(c))}</span>
+        <span class="t-clamp">${problem ? `<b class="t-tag ${esc(c.status)}">${c.status === 'error' ? 'Error' : 'Skipped'}</b> ` : ''}${kindTag(c)}${esc(headlineOf(c))}</span>
         ${review && c.summary ? `<span class="small t-clamp">${esc(c.summary)}</span>` : ''}
         ${problem && c.error ? `<span class="small t-clamp ${c.status === 'error' ? 't-down' : 't-warn'}">${esc(c.error)}</span>` : ''}
         <span class="muted t-meta">${esc(meta)}</span>

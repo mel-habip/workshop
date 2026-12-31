@@ -20,6 +20,11 @@ export function day(s) {
   const d = parseTs(s);
   return d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 }
+/** A closing price's day ('YYYY-MM-DD', a calendar day without a time zone). */
+export function closeDay(date) {
+  const [y, m, d] = String(date ?? '').slice(0, 10).split('-').map(Number);
+  return d ? new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+}
 export function clock(s) {
   const d = parseTs(s);
   return d ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
@@ -99,14 +104,17 @@ export async function load(body, path, retry) {
 
 export const STATUS_WORD = { ok: 'Done', error: 'Error', skipped: 'Skipped', running: 'Running' };
 export const dot = (status) => `<i class="t-dot ${esc(STATUS_WORD[status] ? status : 'skipped')}" role="img" aria-label="${esc(STATUS_WORD[status] ?? status)}"></i>`;
-export const headlineOf = (c) => c.headline || (c.status === 'running' ? 'Checking now...'
+export const headlineOf = (c) => (isDaily(c) ? c.headline.replace(/^Toronto close: /, '') : c.headline) || (c.status === 'running' ? 'Checking now...'
   : c.status === 'error' ? 'This check failed' : c.status === 'skipped' ? 'Check skipped' : 'No headline');
 
 // A 'review' is the professor handing in a playbook: no steps of its own, so it opens the version it wrote.
 export const isReview = (c) => c.kind === 'review';
 export const checkHref = (c) => (isReview(c) && c.status === 'ok' && c.playbook_version
   ? `#trade/playbook/${encodeURIComponent(c.playbook_version)}` : `#trade/check/${encodeURIComponent(c.id)}`);
-export const PROFESSOR_TAG = '<span class="t-tag prof">Professor</span>';
+// A 'daily' check is the evening bookkeeping with Toronto closing prices: plain code, no AI.
+export const isDaily = (c) => c.kind === 'daily';
+/** The small tag for checks that are not the worker's own, with a space after it, or ''. */
+export const kindTag = (c) => (isReview(c) ? '<span class="t-tag prof">Professor</span> ' : isDaily(c) ? '<span class="t-tag daily">Toronto close</span> ' : '');
 
 /** Author of a playbook version in plain words. */
 export function authorName(author) {
