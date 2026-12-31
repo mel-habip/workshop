@@ -82,7 +82,7 @@ const FASTED_DAYS_AGO = new Set([4, 11, 18, 25]); // a weekly fast
 const UNLOGGED_DAYS_AGO = new Set([8, 21]); // days that were simply not logged
 
 db.exec('BEGIN');
-db.exec('DELETE FROM workout_sets; DELETE FROM workouts; DELETE FROM food_entries; DELETE FROM fasted_days; DELETE FROM ai_usage;');
+db.exec('DELETE FROM workout_sets; DELETE FROM workouts; DELETE FROM food_entries; DELETE FROM fasted_days; DELETE FROM fasts; DELETE FROM ai_usage;');
 db.exec('DELETE FROM routine_exercises; DELETE FROM routines; DELETE FROM body_weight;');
 
 const exerciseId = (name) => db.prepare('SELECT id FROM exercises WHERE name = ?').get(name).id;
@@ -124,6 +124,11 @@ for (let daysAgo = DAYS - 1; daysAgo >= 0; daysAgo--) {
   // Food: three meals most days, usually a snack or two. Today only has breakfast and lunch so far.
   const meals = [['breakfast', '08:10'], ['lunch', '12:40'], ['dinner', '19:15'], ['snack', '15:30']];
   if (FASTED_DAYS_AGO.has(daysAgo)) db.prepare('INSERT INTO fasted_days (date) VALUES (?)').run(date);
+  // Timed overnight fasts, 15 to 19 hours, a few times a week.
+  if (daysAgo > 0 && daysAgo % 3 === 0 && !FASTED_DAYS_AGO.has(daysAgo) && !FASTED_DAYS_AGO.has(daysAgo - 1)) {
+    db.prepare('INSERT INTO fasts (date, started_at, ended_at, goal_hours) VALUES (?, ?, ?, 16)')
+      .run(date, utcAt(daysAgo, 19, 45), utcAt(daysAgo - 1, 10 + (daysAgo % 5), 50));
+  }
   const skipFood = FASTED_DAYS_AGO.has(daysAgo) || UNLOGGED_DAYS_AGO.has(daysAgo);
   for (const [meal, time] of skipFood ? [] : meals) {
     if (daysAgo === 0 && (meal === 'dinner' || meal === 'snack')) continue;

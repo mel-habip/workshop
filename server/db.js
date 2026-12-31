@@ -39,6 +39,16 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS fasted_days (
     date TEXT PRIMARY KEY
   );
+  CREATE TABLE IF NOT EXISTS fasts (
+    id         INTEGER PRIMARY KEY,
+    date       TEXT NOT NULL,              -- local day it started, chosen by the phone
+    started_at TEXT NOT NULL,              -- UTC
+    ended_at   TEXT,                       -- UTC, null while running
+    goal_hours INTEGER,                    -- the target Mel picked, null = none
+    marked     TEXT NOT NULL DEFAULT '[]', -- days this fast added to fasted_days (removed again with it)
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS fasts_one_running ON fasts ((1)) WHERE ended_at IS NULL;
 
   CREATE TABLE IF NOT EXISTS ai_usage (
     id            INTEGER PRIMARY KEY,
@@ -170,6 +180,10 @@ const exerciseCols = colsOf('exercises');
 if (!exerciseCols.includes('note')) db.exec("ALTER TABLE exercises ADD COLUMN note TEXT NOT NULL DEFAULT ''");
 if (!exerciseCols.includes('rest_seconds')) db.exec('ALTER TABLE exercises ADD COLUMN rest_seconds INTEGER');
 if (!exerciseCols.includes('archived')) db.exec('ALTER TABLE exercises ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+// superset: neighbours with the same number are done back to back (public/js/gym/superset.js); NULL = on its own.
+for (const t of ['workout_exercises', 'routine_exercises']) {
+  if (!colsOf(t).includes('superset')) db.exec(`ALTER TABLE ${t} ADD COLUMN superset INTEGER`);
+}
 if (!colsOf('workout_sets').includes('warmup')) db.exec('ALTER TABLE workout_sets ADD COLUMN warmup INTEGER NOT NULL DEFAULT 0');
 if (!colsOf('workouts').includes('routine_id')) {
   db.exec('ALTER TABLE workouts ADD COLUMN routine_id INTEGER REFERENCES routines(id) ON DELETE SET NULL');
@@ -193,11 +207,13 @@ export const DEFAULT_SETTINGS = {
   goal_fat: 70,
   weekly_goal: 4,   // gym: workouts per week
   rest_seconds: 90, // gym: default rest timer
+  weight_unit: 'lb', // gym weights as typed and shown: 'kg' | 'lb' (stored in kg either way)
+  body_unit: 'kg',   // body weight as typed and shown: 'kg' | 'lb' (stored in kg either way)
   ai_budget_month: 0.8, // USD: food analysis is refused once this calendar month's AI cost reaches it
 };
 
-// Units are fixed by Mel's decision (2026-12-17): kilograms and kilometres, not configurable.
-const FIXED_UNITS = { weight_unit: 'kg', distance_unit: 'km' };
+// Distance is always kilometres. Food is always grams.
+const FIXED_UNITS = { distance_unit: 'km' };
 
 export function getSettings() {
   const out = { ...DEFAULT_SETTINGS };

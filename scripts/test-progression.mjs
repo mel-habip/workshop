@@ -131,6 +131,18 @@ t('no plateau when e1RM rose recently', {
   ],
 }, (o) => assert.notEqual(o.type, 'plateau'));
 
+// --- following the reset advice must not ask for another reset straight away
+const stuck = [100, 100, 100, 100].map((w, i) => sess(`2026-11-0${i + 1}`, [S(w, 5), S(w, 5), S(w, 4)]));
+const sim = (weights, reps = [5, 5, 4]) => [...stuck, ...weights.map((w, i) => sess(`2026-11-1${i}`, reps.map((r) => S(w, r))))];
+const bench = (sessions) => ({ kind: 'strength', name: 'Bench Press', today: '2026-11-20', sessions });
+t('plateau on a long stall', bench(stuck), (o) => { assert.equal(o.type, 'plateau'); assert.equal(o.fill.weight, 90); });
+t('reset taken and hit -> repeat it, not "down from"', bench(sim([90], [5, 5, 5])), (o) => { assert.equal(o.type, 'repeat'); assert.equal(o.fill.weight, 90); });
+for (let k = 1; k <= 6; k++) {
+  t(`${k} sessions after the reset, still missing reps: no lower weight`, bench(sim(Array(k).fill(90))),
+    (o) => { assert.notEqual(o.type, 'plateau'); assert.equal(o.fill.weight, 90); });
+}
+t('built back and stalled again -> plateau again', bench(sim([90, 95, 100, 100, 100, 100])), (o) => assert.equal(o.type, 'plateau'));
+
 // --- bodyweight
 t('bodyweight up: one more rep', {
   kind: 'strength', name: 'Pull-Up', today: '2026-12-17',
@@ -186,4 +198,12 @@ assert.equal(weightStep('Lateral Raise', 6), 1);
 assert.equal(weightStep('Bench Press', 80, [75, 77.5, 78.75, 80]), 1.25);
 assert.equal(weightStep('Bench Press', 80, [75, 80]), 2.5); // last jump bigger than default: keep default
 n += 8;
+
+// --- pounds: stored kg in, pound steps and text out, kg fill back
+const KG = 0.45359237;
+const lbSess = (date, lb, reps) => sess(date, [S(lb * KG, reps), S(lb * KG, reps)]);
+t('lb: bench 135 twice -> 140', { kind: 'strength', name: 'Bench Press', unit: 'lb', today: '2026-12-17', sessions: [lbSess('2026-12-08', 135, 8), lbSess('2026-12-12', 135, 8)] },
+  (o) => { assert.match(o.text, /^Try 140 /); assert.equal(o.fill.weight, Math.round(140 * KG * 10000) / 10000); });
+t('lb: squat jumps 10', { kind: 'strength', name: 'Squat', unit: 'lb', today: '2026-12-17', sessions: [lbSess('2026-12-08', 225, 5), lbSess('2026-12-12', 225, 5)] },
+  (o) => assert.match(o.text, /^Try 235 /));
 console.log(`\n${n} checks passed`);

@@ -1,9 +1,9 @@
 // Trophy screen (#trophies): level orb (a toy: tap it, or hold it), weekly rhythm, useless-but-true
 // stats, and the badge cabinet with a detail sheet. Reached from the food screen footer and the gym
 // header chip. Opening it marks new badges as seen.
-import { api, esc, $, todayStr, navigate, openSheet, fmtDate, parseDate } from '../core.js';
+import { api, esc, $, todayStr, navigate, openSheet, fmtDate, parseDate, fmtNum, gymUnit, gymW } from '../core.js';
 import { burst, cheer, wiggle, calm, TIER_COLORS } from './celebrate.js';
-import { facts, line } from './lines.js';
+import { facts, line, fmtDur } from './lines.js';
 import { setLast, refresh } from './index.js';
 import { mark } from './whimsy.js';
 import * as extras from './extras.js';
@@ -27,6 +27,7 @@ export async function render(view) {
       <span class="muted small num">${data.earned}/${data.total} badges</span>
     </div>
     ${levelCard(data.level, data)}
+    ${lifetimeCard(data.totals)}
     ${rhythmCard(data.rhythm)}
     <button class="card fun-facts" data-facts aria-label="Another useless fact">
       <span class="subtitle">Useless but true</span>
@@ -45,6 +46,7 @@ export async function render(view) {
   $('[data-facts]', view).onclick = (e) => { showFact(); wiggle(e.currentTarget, 'nudge'); };
 
   wireOrb($('[data-orb]', view), data);
+  $('[data-xp]', view).onclick = () => navigate('#xp');
 
   const paintCats = () => {
     $('[data-cats]', view).innerHTML = CATS.map(([k, label]) => {
@@ -117,6 +119,7 @@ function levelCard(level, data) {
       <div class="bar fun-xp"><i style="--pct:${pct.toFixed(1)}"></i></div>
       <div class="muted small num">${esc(level.into.toLocaleString())} / ${esc(level.step.toLocaleString())} XP to level ${esc(level.level + 1)}</div>
       ${level.next_rank ? `<div class="muted small">Next title: <b>${esc(level.next_rank.title)}</b> at level ${esc(level.next_rank.level)}</div>` : ''}
+      <button class="fun-xp-link" data-xp>XP history ›</button>
     </div>
   </section>`;
 }
@@ -166,6 +169,25 @@ function wireOrb(orb, data) {
   void charge;
 }
 
+/* ---------- lifetime counters ---------- */
+
+function lifetimeCard(t) {
+  const big = (n) => (n >= 1e6 ? `${fmtNum(n / 1e6, 2)}M` : Math.round(n).toLocaleString());
+  const cell = (value, unit, label) => `<div class="fun-life-cell"><strong class="num">${esc(value)}${unit ? `<small> ${esc(unit)}</small>` : ''}</strong><span>${esc(label)}</span></div>`;
+  return `<section class="card fun-life">
+    <div class="row between"><span class="subtitle">Lifetime</span>${t.first_date ? `<span class="muted small">since ${esc(parseDate(t.first_date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))}</span>` : ''}</div>
+    <div class="fun-life-main"><strong class="num">${esc(Math.round(t.calories).toLocaleString())}</strong><span>kcal eaten, over ${esc(t.food_days.toLocaleString())} logged day${t.food_days === 1 ? '' : 's'}</span></div>
+    <div class="fun-life-grid">
+      ${cell(fmtNum(t.protein / 1000), 'kg', 'protein eaten')}
+      ${cell(big(gymW(t.volume)), gymUnit(), 'lifted')}
+      ${cell(big(t.reps), '', 'reps')}
+      ${cell(t.workouts.toLocaleString(), '', 'workouts')}
+      ${cell(big(t.fast_hours), 'h', 'fasted')}
+      ${cell(t.longest_fast_s ? fmtDur(t.longest_fast_s) : '–', '', 'longest fast')}
+    </div>
+  </section>`;
+}
+
 /* ---------- weekly rhythm ---------- */
 
 function rhythmCard(r) {
@@ -187,7 +209,7 @@ function rhythmCard(r) {
     ${row('Gym', '💪', r.gym, 'workouts')}
     ${row('Food', '🍽️', r.food, 'days logged')}
     ${row('Fasting', '🌙', r.fast, 'fasts')}
-    <p class="muted fun-rhythm-note">Weeks, not days: gym = ${esc(r.gym.goal)}+ workouts, food = 5+ days logged or fasted, fasting = any fast. Rest days and fasts never break anything. A quiet week is just a week.</p>
+    <p class="muted fun-rhythm-note">Weeks, not days: gym = ${esc(r.gym.goal)}+ workouts, food = 5+ days logged or fasted, fasting = any fasted day or a timed fast of 16+ hours. Rest days and fasts never break anything. A quiet week is just a week.</p>
   </section>`;
 }
 
@@ -195,7 +217,7 @@ function rhythmCard(r) {
 
 function pips(b) {
   if (b.tiers <= 1) return '';
-  return `<span class="fun-pips">${Array.from({ length: b.tiers }, (_, i) => `<i class="${i < b.tier ? 'on' : ''}" style="--c:${TIER_COLORS[i]}"></i>`).join('')}</span>`;
+  return `<span class="fun-pips${b.tiers > 5 ? ' many' : ''}">${Array.from({ length: b.tiers }, (_, i) => `<i class="${i < b.tier ? 'on' : ''}" style="--c:${TIER_COLORS[i]}"></i>`).join('')}</span>`;
 }
 
 function coinHtml(b) {
@@ -216,10 +238,14 @@ function unitText(p) {
   return v;
 }
 
+const shortDate = (d) => parseDate(d).toLocaleDateString(undefined, {
+  day: 'numeric', month: 'short', ...(d.slice(0, 4) === todayStr().slice(0, 4) ? {} : { year: '2-digit' }),
+});
+
 function openBadge(b, data) {
   const locked = !b.tier;
   const color = b.tier ? (b.tiers > 1 ? TIER_COLORS[b.tier - 1] : 'var(--accent)') : 'var(--border)';
-  const earned = b.earned_at ? (b.quiet ? 'Found in your history' : `Earned ${fmtDate(b.earned_at.slice(0, 10))}`) : '';
+  const earned = b.how ? `Earned ${fmtDate(b.how.date)}` : '';
   const p = b.progress;
   const sheet = openSheet(`
     <div class="fun-badge-head">
@@ -232,8 +258,13 @@ function openBadge(b, data) {
         ${earned ? `<div class="muted small">${esc(earned)}</div>` : ''}
       </div>
     </div>
+    ${b.how ? `<div class="fun-how">
+        <div class="subtitle">How you got it</div>
+        <div><b>${esc(b.how.need)}</b></div>
+        <div class="small">${b.how.note ? `${esc(fmtDate(b.how.date))}: ${esc(b.how.note)}` : 'What earned this has since been edited or removed, or a goal has changed. The badge stays yours.'}</div>
+      </div>` : ''}
     ${b.flavour ? `<p class="fun-flavour">${esc(b.flavour)}</p>` : ''}
-    ${b.ladder ? `<div class="fun-tiers">${b.ladder.map((t, i) => `<span class="fun-tier${i < b.tier ? ' on' : ''}" style="--c:${TIER_COLORS[i]}"><b>${esc(t.name)}</b><small>${esc(t.at)}</small></span>`).join('')}</div>` : ''}
+    ${b.ladder ? `<div class="fun-tiers${b.ladder.length > 5 ? ' many' : ''}">${b.ladder.map((t, i) => `<span class="fun-tier${i < b.tier ? ' on' : ''}" style="--c:${TIER_COLORS[i]}"><b>${esc(t.name)}</b><small>${esc(t.at)}</small>${t.date ? `<small class="fun-tier-date">${esc(shortDate(t.date))}</small>` : ''}</span>`).join('')}</div>` : ''}
     ${p?.next ? `<div class="fun-next">
         <div class="row between small"><span>${esc(b.hint || '')}</span></div>
         <div class="bar"><i style="--pct:${Math.min(100, (p.value / p.next) * 100).toFixed(1)};--bar-color:${b.tier ? color : 'var(--accent)'}"></i></div>

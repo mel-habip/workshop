@@ -3,11 +3,13 @@ import { writeFile, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { db, photoDir } from './db.js';
-import { analyzeFood, AiError } from './ai.js';
+import { analyzeFood, pickReferences, AiError } from './ai.js';
+import { allFoods, checkAgainstReference, NUTRIENTS } from './usda.js';
+import { buildSearch } from './food-search.js';
+import { isCorrection, matchRemembered, scaleNutrients } from '../public/js/food/amount.js';
 
 const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
-const SOURCES = ['ai', 'barcode', 'manual', 'relog'];
-const NUTRIENTS = ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar'];
+const SOURCES = ['ai', 'barcode', 'manual', 'relog', 'database'];
 const FOOD_COLS = 'id, date, meal, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source, created_at, photo';
 const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const NUTRI_SCORE = { a: 9, b: 7, c: 5, d: 3, e: 2 };
@@ -87,17 +89,63 @@ export function matchScore(memoryWords, textWords, head = '') {
   return hits >= need ? hits / memoryWords.length : 0;
 }
 
-/** "2 scoops" -> { n: 2, rest: "scoop" }; null when there is no leading number. */
-function parseQty(q) {
-  const s = String(q || '').toLowerCase().trim().replace(/½/g, '.5').replace(/¼/g, '.25').replace(/¾/g, '.75');
-  const m = /^(\d+(?:[.,]\d+)?|\d+\/\d+|\.\d+)\s*(.*)$/.exec(s);
-  if (!m) return null;
-  const n = m[1].includes('/') ? Number(m[1].split('/')[0]) / Number(m[1].split('/')[1]) : Number(m[1].replace(',', '.'));
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return { n, rest: m[2].replace(/[^a-z]+/g, ' ').trim().split(' ').filter(Boolean).map(singular).join(' ') };
-}
 const sameQty = (a, b) => String(a || '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b || '').trim().toLowerCase().replace(/\s+/g, ' ');
 const MEM_COLS = 'id, key, name, quantity, calories, protein, carbs, fat, fiber, sugar, health_score, health_note, source, times_used, last_used';
+
+/**
+ * Mark AI items that came from a remembered food. Same quantity -> exactly the remembered numbers;
+ * "2 scoops" vs a remembered "1 scoop" -> scaled here, so the result never drifts, and "1 block" weighs what
+ * Mel's block weighs (unless `said`, Mel's own words, gives the weight); otherwise the AI's own scaling stands.
+ */
+function applyUsuals(items, usuals, said, notApplied = new Set()) {
+  const byId = new Map(usuals.map((u) => [u.id, u]));
+  const byKey = new Map(usuals.map((u) => [u.key, u]));
+  return items.map((it) => {
+    const mem = byId.get(it.usual) || byKey.get(foodKey(it.name));
+    const out = { ...it, usual: Boolean(mem) };
+    if (!mem) return out;
+    out.memory_id = mem.id;
+    out.name = mem.name; // Mel's name for it, so the log (and the memory key) stays consistent
+    let factor = null;
+    if (!it.quantity || sameQty(it.quantity, mem.quantity)) {
+      factor = 1;
+      out.quantity = mem.quantity;
+    } else {
+      const m = matchRemembered(mem.quantity, it.quantity, said);
+      if (m) { factor = m.k; out.quantity = m.quantity; }
+    }
+    if (factor != null) {
+      Object.assign(out, scaleNutrients(mem, factor));
+      if (mem.health_score != null) out.health_score = mem.health_score;
+      if (mem.health_note) out.health_note = mem.health_note;
+    } else {
+      notApplied.add(out); // the amounts cannot be compared, so these are still the estimate's numbers
+    }
+    return out;
+  });
+}
+
+/**
+ * The Food tab's two steps for estimates that come from somewhere else (Pip): Mel's own numbers for foods Mel has
+ * saved, then the food database. An item Mel gave numbers for (`stated`) is left exactly as it is.
+ */
+export async function groundEstimates(items, { said = '', onCost } = {}) {
+  const out = items.map(({ stated, lookup, grams, ...item }) => item);
+  const open = items.map((it, i) => ({ it, i })).filter(({ it }) => !it.stated);
+  if (!open.length) return out;
+  const find = db.prepare(`SELECT ${MEM_COLS} FROM food_memory WHERE key = ?`);
+  const usuals = open.map(({ it }) => find.get(foodKey(it.name))).filter(Boolean).map((row) => ({ ...row }));
+  const notApplied = new Set();
+  const known = applyUsuals(open.map(({ it }) => ({ ...it, usual: 0 })), usuals, said, notApplied);
+  // Pip did not necessarily see Mel's numbers, so an estimate they could not replace is still checked.
+  const checked = await checkAgainstReference(known.map((it) => (notApplied.has(it) ? { ...it, usual: false } : it)),
+    (list) => pickReferences(list, { onCost }));
+  open.forEach(({ i }, n) => {
+    const { stated, ...item } = checked[n];
+    out[i] = item;
+  });
+  return out;
+}
 
 export function registerFoodRoutes(route, h) {
   const { HttpError, bad, notFound, reqDate, reqId, num, str, obj, plain } = h;
@@ -203,39 +251,6 @@ export function registerFoodRoutes(route, h) {
   }
 
   /**
-   * Mark AI items that came from a remembered food. Same quantity -> exactly the remembered numbers;
-   * "2 scoops" vs a remembered "1 scoop" -> scaled here, so the result never drifts; otherwise the
-   * AI's own scaling stands.
-   */
-  function applyUsuals(items, usuals) {
-    const byId = new Map(usuals.map((u) => [u.id, u]));
-    const byKey = new Map(usuals.map((u) => [u.key, u]));
-    return items.map((it) => {
-      const mem = byId.get(it.usual) || byKey.get(foodKey(it.name));
-      const out = { ...it, usual: Boolean(mem) };
-      if (!mem) return out;
-      out.memory_id = mem.id;
-      out.name = mem.name; // Mel's name for it, so the log (and the memory key) stays consistent
-      let factor = null;
-      if (!it.quantity || sameQty(it.quantity, mem.quantity)) {
-        factor = 1;
-        out.quantity = mem.quantity;
-      } else {
-        const a = parseQty(mem.quantity);
-        const b = parseQty(it.quantity);
-        if (a && b && a.rest === b.rest) factor = b.n / a.n;
-      }
-      if (factor != null) {
-        out.calories = Math.round(mem.calories * factor);
-        for (const k of ['protein', 'carbs', 'fat', 'fiber', 'sugar']) out[k] = Math.round(mem[k] * factor * 10) / 10;
-        if (mem.health_score != null) out.health_score = mem.health_score;
-        if (mem.health_note) out.health_note = mem.health_note;
-      }
-      return out;
-    });
-  }
-
-  /**
    * Remember a logged food. corrected = Mel's own numbers (edited AI estimate, manual entry, edited entry):
    * they replace whatever was remembered. An accepted AI estimate only creates a memory when none exists,
    * so a correction is never overwritten by a later estimate.
@@ -285,17 +300,36 @@ export function registerFoodRoutes(route, h) {
     });
   }
 
+  /* ---------- Search, for "Add manually" (no AI) ---------- */
+
+  let searchList; // the USDA list, indexed on the first search
+  function searchFoods({ query }) {
+    const q = String(query.get('q') || '').trim().slice(0, 80);
+    if (q.length < 2) return { mine: [], foods: [], partial: false };
+    searchList ??= buildSearch(allFoods());
+    const saved = db.prepare(`SELECT ${MEM_COLS} FROM food_memory ORDER BY source = 'corrected' DESC, times_used DESC, id DESC`).all().map(memRow);
+    const mine = buildSearch(saved)(q, 5);
+    const listed = searchList(q, 25);
+    return {
+      mine: mine.partial ? [] : mine.foods,
+      foods: listed.foods.map((f) => ({ name: f.name, per100: Object.fromEntries(NUTRIENTS.map((k) => [k, f[k]])), portions: f.portions, health_score: f.health_score, health_note: f.health_note })),
+      partial: listed.partial,
+    };
+  }
+
   async function analyze({ body }) {
     const { text, image, answers } = obj(body);
     const hasText = typeof text === 'string' && text.trim() !== '';
     const hasImage = typeof image === 'string' && image !== '';
     if (!hasText && !hasImage) throw bad('Describe the food or add a photo first.');
     const usuals = selectUsuals(hasText ? text : '');
+    const replies = cleanAnswers(answers);
+    const said = [hasText ? text : '', ...replies.map((a) => a.answer)].join(' ');
     try {
-      const res = await analyzeFood({
-        text: hasText ? text : undefined, image: hasImage ? image : undefined, answers: cleanAnswers(answers), usuals,
-      });
-      return { items: applyUsuals(res.items, usuals), questions: res.questions };
+      const res = await analyzeFood({ text: hasText ? text : undefined, image: hasImage ? image : undefined, answers: replies, usuals });
+      // Mel's own numbers come first; whatever is not one of his usuals is checked against the food database.
+      const items = await checkAgainstReference(applyUsuals(res.items, usuals, said), pickReferences);
+      return { items, questions: res.questions };
     } catch (err) {
       if (err instanceof AiError) throw new HttpError(err.status, err.message);
       throw err;
@@ -329,14 +363,14 @@ export function registerFoodRoutes(route, h) {
     const date = reqDate(b.date);
     if (!MEALS.includes(b.meal)) throw bad('Meal must be breakfast, lunch, dinner or snack.');
     const source = b.source ?? 'manual';
-    if (!SOURCES.includes(source)) throw bad('Source must be ai, barcode, manual or relog.');
+    if (!SOURCES.includes(source)) throw bad('Source must be ai, barcode, manual, relog or database.');
     if (!Array.isArray(b.items) || b.items.length === 0) throw bad('Add at least one food to save.');
     const items = b.items.map(cleanItem);
     // AI items Mel edited in the review sheet arrive with corrected: true; manual entries are always his numbers.
     const corrected = b.items.map((raw) => source === 'manual' || raw?.corrected === true);
     const photo = await savePhoto(b.image);
     const entries = insertEntries(date, b.meal, source, items, photo, () => {
-      if (source !== 'ai' && source !== 'manual') return;
+      if (!['ai', 'manual', 'database'].includes(source)) return;
       items.forEach((it, i) => remember(it, date, corrected[i]));
     });
     return [201, { entries }];
@@ -464,7 +498,7 @@ export function registerFoodRoutes(route, h) {
       next.meal = b.meal;
     }
     if ('source' in b) {
-      if (!SOURCES.includes(b.source)) throw bad('Source must be ai, barcode, manual or relog.');
+      if (!SOURCES.includes(b.source)) throw bad('Source must be ai, barcode, manual, relog or database.');
       next.source = b.source;
     }
     if ('name' in b) {
@@ -477,8 +511,10 @@ export function registerFoodRoutes(route, h) {
     if ('health_score' in b) next.health_score = cleanScore(b.health_score);
 
     const keys = Object.keys(next);
-    // Changing what the food is or its numbers is a correction: remember it for next time.
-    const changed = ['name', 'quantity', ...NUTRIENTS].some((k) => k in next && next[k] !== cur[k]);
+    // Changing what the food is or its numbers is a correction: remember it for next time. Just having more or
+    // less of it (the nutrition moved with the amount) is not.
+    const changed = ['name', 'quantity', ...NUTRIENTS].some((k) => k in next && next[k] !== cur[k])
+      && isCorrection(cur, { ...cur, ...next });
     db.exec('BEGIN');
     try {
       if (keys.length) {
@@ -503,6 +539,15 @@ export function registerFoodRoutes(route, h) {
        ORDER BY id DESC LIMIT 15`,
     ).all();
     return { items: rows.map(plain) };
+  }
+
+  /** Everything ever logged, added up (Trends sheet). */
+  function lifetime() {
+    const r = db.prepare(
+      `SELECT COALESCE(SUM(calories), 0) AS calories, COALESCE(SUM(protein), 0) AS protein, COUNT(*) AS entries,
+              COUNT(DISTINCT date) AS days, MIN(date) AS since FROM food_entries`,
+    ).get();
+    return { ...plain(r), calories: Math.round(r.calories), protein: Math.round(r.protein) };
   }
 
   function foodHistory({ query }) {
@@ -563,6 +608,11 @@ export function registerFoodRoutes(route, h) {
       const v = Number(n[k]);
       return Number.isFinite(v) ? v : 0;
     };
+    const known = (k) => (n[k] !== undefined && n[k] !== '' && Number.isFinite(Number(n[k])) ? Number(n[k]) : null);
+    // Many products list no energy, or only kJ. Unknown stays null: the app asks, rather than logging 0 kcal.
+    const kj = known('energy-kj_100g') ?? known('energy_100g');
+    let energy = known('energy-kcal_100g') ?? (kj == null ? null : Math.round((kj / 4.184) * 10) / 10);
+    if (energy === 0 && val('proteins_100g') + val('carbohydrates_100g') + val('fat_100g') > 1) energy = null;
     const grade = String(p.nutriscore_grade || '').toLowerCase();
     const score = NUTRI_SCORE[grade] ?? null;
     const serving = Number(p.serving_quantity);
@@ -571,7 +621,7 @@ export function registerFoodRoutes(route, h) {
       brand: p.brands || '',
       serving_g: Number.isFinite(serving) && serving > 0 ? serving : null,
       per100: {
-        calories: val('energy-kcal_100g'),
+        calories: energy,
         protein: val('proteins_100g'),
         carbs: val('carbohydrates_100g'),
         fat: val('fat_100g'),
@@ -587,7 +637,9 @@ export function registerFoodRoutes(route, h) {
   route('POST', '/api/food/analyze', analyze);
   route('POST', '/api/food', createFood);
   route('GET', '/api/food/recent', recentFood);
+  route('GET', '/api/food/search', searchFoods);
   route('GET', '/api/food/history', foodHistory);
+  route('GET', '/api/food/lifetime', lifetime);
   route('GET', '/api/food/barcode/:code', barcode);
   route('PUT', '/api/food/day/:date', putDay);
   route('GET', '/api/food/memory', listMemory);

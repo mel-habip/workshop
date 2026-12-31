@@ -1,6 +1,6 @@
 // Rest timer: a compact bar above the tab bar. State is an absolute end time kept in localStorage, so the
 // countdown survives re-renders, screen changes, reloads and the phone sleeping (no tick counting).
-import { esc, navigate } from '../core.js';
+import { api, esc, navigate } from '../core.js';
 import { fmtClock } from './common.js';
 
 const KEY = 'gym.rest';
@@ -14,6 +14,33 @@ function save() {
     if (state) localStorage.setItem(KEY, JSON.stringify(state));
     else localStorage.removeItem(KEY);
   } catch { /* private mode: timer still works for this page */ }
+}
+
+// The page may be asleep when the rest ends, so the server is asked to send a notification then (server/notify.js; it does nothing
+// when notifications are off). Only the latest state counts: a call in progress is followed by at most one more.
+let telling = false;
+let again = false;
+async function tellServer() {
+  if (telling) { again = true; return; }
+  telling = true;
+  do {
+    again = false;
+    const left = state ? (state.endsAt - Date.now()) / 1000 : 0;
+    const id = Number(/^#workout\/(\d+)$/.exec(state?.href || '')?.[1]) || null;
+    try {
+      await api('PUT', '/api/notify/rest', left > 0 ? { seconds: left, label: state.label || '', workout_id: id } : { seconds: null });
+    } catch (err) {
+      console.warn('Rest alert not set:', err); // the timer on screen works without it
+    }
+  } while (again);
+  telling = false;
+}
+/** Back in the app: the "Rest over" notification has done its job. */
+async function clearAlert() {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    for (const n of (await reg?.getNotifications({ tag: 'rest' })) || []) n.close();
+  } catch { /* not supported */ }
 }
 
 function ensureBar() {
@@ -88,6 +115,8 @@ export function startRest(seconds, label = '', href = '') {
   state = { endsAt: Date.now() + seconds * 1000, duration: seconds, label, href };
   save();
   run();
+  tellServer();
+  clearAlert();
 }
 
 export function adjustRest(deltaSeconds) {
@@ -97,12 +126,15 @@ export function adjustRest(deltaSeconds) {
   if (left > state.duration) state.duration = Math.ceil(left);
   save();
   paint();
+  tellServer();
 }
 
 export function stopRest() {
+  const running = Boolean(state);
   state = null;
   save();
   hide();
+  if (running) tellServer();
 }
 
 export const restActive = () => Boolean(state);
@@ -117,5 +149,9 @@ export function resumeRest() {
   run();
 }
 
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state) paint(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (state) paint();
+  clearAlert();
+});
 resumeRest();

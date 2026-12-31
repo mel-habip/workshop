@@ -1,5 +1,5 @@
 // Hash router. Each screen module exports render(view, params).
-import { $, $$, closeSheet, toast, fun } from './core.js';
+import { $, $$, closeSheet, toast, fun, getSettings } from './core.js';
 
 const routes = {
   food: { tab: 'food', load: () => import('./food.js').then((m) => m.render) },
@@ -12,6 +12,7 @@ const routes = {
   trade: { tab: 'trade', load: () => import('./trading.js').then((m) => m.render) },
   settings: { tab: 'settings', load: () => import('./settings.js').then((m) => m.render) },
   trophies: { tab: null, load: () => import('./fun/trophies.js').then((m) => m.render) },
+  xp: { tab: null, load: () => import('./fun/xp.js').then((m) => m.render) },
 };
 
 let renderToken = 0;
@@ -29,7 +30,8 @@ async function route() {
   const token = ++renderToken;
   const view = $('#view');
   try {
-    const render = await target.load();
+    // Settings first: screens need the weight units while drawing. A failure shows up in the screen's own calls.
+    const [render] = await Promise.all([target.load(), getSettings().catch(() => null)]);
     if (token !== renderToken) return; // a newer navigation won
     view.replaceChildren();
     window.scrollTo(0, 0);
@@ -50,6 +52,11 @@ setTimeout(() => fun('boot'), 800); // gamification: retro badges, yesterday's r
 try {
   if (localStorage.getItem('gym.rest')) import('./gym/rest.js');
 } catch { /* storage unavailable */ }
+
+// Tells the server the app is in use (reminders) and keeps the push subscription fresh.
+const checkIn = () => import('./notify.js').then((m) => m.checkIn()).catch(() => {});
+setTimeout(checkIn, 1500);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkIn(); });
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

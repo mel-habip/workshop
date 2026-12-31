@@ -2,7 +2,11 @@
 // Pure functions with no database access, so they can be unit-tested with made-up histories.
 // gym.js feeds them; gym-ai.js reuses the result (plateaus) in the coach digest.
 /*
+  UNITS: sessions, plan and fill are always kg. With unit 'lb' the strength rules run on pounds (steps of 10 lb
+  for big lower-body lifts at 90 lb+, otherwise 5 lb, 2.5 lb under 25 lb) and the text is in pounds.
+
   INPUT
+    unit      'kg' (default) | 'lb': the unit Mel lifts in
     kind      'strength' | 'cardio'
     name      exercise name (picks the weight step: big lower-body lifts jump 5 kg)
     sessions  earlier sessions of this exercise, oldest first: [{ date, sets: [{ weight, reps, minutes, distance, warmup }] }]
@@ -26,6 +30,8 @@
     3. plateau  4+ sessions, and the best estimated 1RM (Epley) of the last 3 is no better than the best of up to
                 5 sessions before them: say so and suggest a reset to 90% of the top weight to build back up.
                 Bodyweight uses the best single-set reps instead of e1RM and suggests slower reps or added weight.
+       A drop of 6%+ in top weight (a reset, a break) starts over: only sessions since then are compared, and no
+       reset is suggested until the weight from before the drop is back. Every rep hit on the lighter day: rule 5.
     4. hold     The top weight dropped, or it stayed the same and the total reps at it fell: hold the weight, win the reps back.
     5. repeat   The last session hit (but the one before was lighter, or there is only one): do it once more, then go up.
     6. hold     Otherwise (last session missed some reps): same weight, chase T on every set.
@@ -44,11 +50,14 @@
                 activities add 10% time (at least +1 min).
 */
 
+import { fromKg, toKg } from '../public/js/units.js';
+
 const GAP_EASE = 21;
 const GAP_LONG = 42;
 const PLATEAU_MIN = 4; // sessions needed before a plateau can be called
 const PLATEAU_RECENT = 3; // sessions that must fail to improve on the ones before
 const PLATEAU_LOOKBACK = 5; // how many earlier sessions the recent ones are compared with
+const RESET_DROP = 0.94; // a top weight this far under the previous one counts as starting over
 
 const BIG_LOWER = /squat|deadlift|leg press|hip thrust|\brdl\b|good morning|hack/i;
 const NOT_BIG = /split|bulgarian|goblet|single|lunge|pistol|jump|sissy/i;
@@ -61,8 +70,11 @@ const fmt = (n) => String(Math.round(n * 100) / 100);
 const sum = (a) => a.reduce((x, y) => x + y, 0);
 const max = (a) => (a.length ? Math.max(...a) : 0);
 
-export function weightStep(name, weight, previousTops = []) {
-  let step = BIG_LOWER.test(name) && !NOT_BIG.test(name) && weight >= 40 ? 5 : weight < 10 ? 1 : weight < 25 ? 2 : 2.5;
+export function weightStep(name, weight, previousTops = [], unit = 'kg') {
+  const big = BIG_LOWER.test(name) && !NOT_BIG.test(name);
+  let step = unit === 'lb'
+    ? (big && weight >= 90 ? 10 : weight < 25 ? 2.5 : 5)
+    : big && weight >= 40 ? 5 : weight < 10 ? 1 : weight < 25 ? 2 : 2.5;
   // Mel's own most recent increase, if it was smaller (e.g. 1.25 kg micro plates).
   for (let i = previousTops.length - 1; i > 0; i--) {
     const d = Math.round((previousTops[i] - previousTops[i - 1]) * 100) / 100;
@@ -74,13 +86,16 @@ export function weightStep(name, weight, previousTops = []) {
   return step;
 }
 
-export function suggestProgression({ kind, name = '', sessions = [], today, plan = null }) {
+export function suggestProgression({ kind, name = '', sessions = [], today, plan = null, unit = 'kg' }) {
+  const shown = (x) => (unit === 'lb' && x.weight != null ? { ...x, weight: fromKg(x.weight, unit) } : x);
   const hist = sessions
-    .map((s) => ({ date: s.date, sets: (s.sets || []).filter((x) => !x.warmup) }))
+    .map((s) => ({ date: s.date, sets: (s.sets || []).filter((x) => !x.warmup).map(shown) }))
     .filter((s) => s.sets.some((x) => (kind === 'cardio' ? (x.minutes > 0 || x.distance > 0) : x.reps > 0)));
   if (!hist.length) return null;
   const gap = today ? daysBetween(hist[hist.length - 1].date, today) : 0;
-  return kind === 'cardio' ? cardio(hist, gap) : strength(hist, gap, name, plan);
+  if (kind === 'cardio') return cardio(hist, gap);
+  const out = strength(hist, gap, name, plan, unit);
+  return { ...out, fill: { ...out.fill, weight: toKg(out.fill.weight, unit) } };
 }
 
 /* ---------- strength ---------- */
@@ -99,7 +114,7 @@ function strengthStats(s) {
   };
 }
 
-function strength(hist, gap, name, plan) {
+function strength(hist, gap, name, plan, unit) {
   const st = hist.map(strengthStats);
   const last = st[st.length - 1];
   const prev = st.length > 1 ? st[st.length - 2] : null;
@@ -109,8 +124,9 @@ function strength(hist, gap, name, plan) {
   const hit = (s) => s.reps.length > 0 && s.reps.every((r) => r >= target(s));
   const T = target(last);
   const bw = last.top === 0;
-  const step = bw ? 0 : weightStep(name, last.top, st.map((s) => s.top));
-  const inc = Math.min(step, 2.5);
+  const step = bw ? 0 : weightStep(name, last.top, st.map((s) => s.top), unit);
+  const plates = unit === 'lb' ? 5 : 2.5; // reduced weights round to this at most
+  const inc = Math.min(step, plates);
   const n = last.reps.length;
   const repsList = (s) => s.reps.join(',');
 
@@ -131,14 +147,23 @@ function strength(hist, gap, name, plan) {
     if (bw) {
       return { type: 'up', text: `Try ${T + 1} reps a set · hit ${n}×${T} twice`, fill: { weight: null, reps: T + 1 } };
     }
-    const w = roundTo(last.top + step, 0.01);
+    // A weight first logged in the other unit (e.g. 154.32 lb) is rounded to something loadable.
+    const w = roundTo(last.top + step, Number.isInteger(last.top * 4) ? 0.01 : plates / 2);
     return { type: 'up', text: `Try ${fmt(w)} × ${T} · hit ${n}×${T} @ ${fmt(last.top)} twice`, fill: { weight: w, reps: T } };
   }
 
-  // 3. Plateau: the last few sessions never beat the best before them.
-  if (st.length >= PLATEAU_MIN) {
-    const recent = st.slice(-PLATEAU_RECENT);
-    const before = st.slice(-PLATEAU_RECENT - PLATEAU_LOOKBACK, -PLATEAU_RECENT);
+  // 3. Plateau: the last few sessions never beat the best before them. A clear drop in weight (a reset, a break)
+  // starts over: no further reset is suggested until that weight is back, or following the advice would
+  // spiral down (100, 90, 80...).
+  let reset = 0; // index of the first session since the last clear drop
+  for (let i = st.length - 1; i > 0 && !bw; i--) {
+    if (st[i].top <= st[i - 1].top * RESET_DROP) { reset = i; break; }
+  }
+  const since = st.slice(reset);
+  const builtBack = !reset || max(since.map((s) => s.top)) >= st[reset - 1].top;
+  if (builtBack && since.length >= PLATEAU_MIN) {
+    const recent = since.slice(-PLATEAU_RECENT);
+    const before = since.slice(-PLATEAU_RECENT - PLATEAU_LOOKBACK, -PLATEAU_RECENT);
     const metric = (s) => (bw ? s.bestReps : s.e1rm);
     const bestBefore = max(before.map(metric));
     if (max(recent.map(metric)) <= bestBefore + 1e-9) {
@@ -160,8 +185,9 @@ function strength(hist, gap, name, plan) {
 
   const fill = { weight: bw ? null : last.top, reps: T };
   const w = bw ? 'BW' : fmt(last.top);
-  // 4. Reps fell at the same weight (or the weight dropped): hold.
-  if (prev && (last.top < prev.top || (last.top === prev.top && last.total < prev.total))) {
+  // 4. Reps fell at the same weight (or the weight dropped): hold. A clear drop with every rep hit goes to 5.
+  const cleanReset = reset > 0 && reset === st.length - 1 && hit(last);
+  if (prev && !cleanReset && (last.top < prev.top || (last.top === prev.top && last.total < prev.total))) {
     const why = last.top < prev.top ? `down from ${fmt(prev.top)} last time` : `reps dipped ${repsList(prev)} → ${repsList(last)}`;
     return { type: 'hold', text: `Hold ${w} × ${T} · ${why}`, fill };
   }
