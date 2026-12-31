@@ -123,6 +123,8 @@ const NOTES = [
   ['lead', 'Power companies and data centres', 'Electricity demand may rise.'],
   ['lesson', 'Selling part of a winner felt right', 'Took some profit; review in two weeks.'],
   ['fact', 'AMD filing date', 'Next report expected in late January.'],
+  ['for_mel', 'AAPL moved its results date forward by a week', 'The company site now says Jan 22. Results often move the price, so expect a bumpier week.'],
+  ['for_mel', 'Two insiders at the company behind RCI-B.TO bought shares <b>with their own money</b> this month', 'Two filings, both open-market buys.'],
   ['idea_with_a_long_kind', 'A very long title that the bot wrote which should clamp to two lines rather than push the layout sideways or grow forever on a small phone screen', 'x'],
 ];
 const docs = NOTES.map(([kind, title, body], i) => ({
@@ -244,13 +246,57 @@ function summary() {
     spend: { month, cost_usd: 9.84, budget_usd: settings.budget_month, calls: 1204, searches: 388, today_cost_usd: 0.61, today_searches: 14, avg_check_usd: 0.081, projected_usd: 17.4 },
     last_check: last,
     playbook: { version: 3, created_at: playbooks[2].created_at, author: 'worker', change_note: playbooks[2].change_note },
-    counts: { checks: checks.length, errors: checks.filter((c) => c.status === 'error').length, skipped: checks.filter((c) => c.status === 'skipped').length, notes: docs.length, orders: orders.length },
+    counts: { checks: checks.length, errors: checks.filter((c) => c.status === 'error').length, skipped: checks.filter((c) => c.status === 'skipped').length, notes: docs.length, orders: orders.length, holdings: held.length },
+    attention: process.env.MOCK_NEW === '1' ? [] : docs.filter((d) => d.kind === 'for_mel').map(({ id, title, updated_at }) => ({ id, title, updated_at })),
     disk: { db_bytes: 2_400_000, raw_bytes: 14_800_000 },
   };
 }
 
+// Mel's holdings: made up, and the CSV is not really read here (the real reader is in server/trading/holdings.js).
+let held = process.env.MOCK_NEW === '1' ? [] : [
+  { id: 1, symbol: 'AAPL', shares: 10, avg_cost: 100, currency: 'USD', account: 'TFSA', name: 'Pretend Apple Inc.', note: '', updated_at: ts(900) },
+  { id: 2, symbol: 'RCI-B.TO', shares: 1234.5678, avg_cost: 1050.25, currency: 'CAD', account: 'A long account label for testing', name: 'A very long made-up company name <img src=x onerror=alert(1)> Incorporated Class B', note: 'Long term', updated_at: ts(900) },
+  { id: 3, symbol: 'TINY.V', shares: null, avg_cost: null, currency: null, account: '', name: '', note: '', updated_at: ts(900) },
+];
+let heldId = 10;
+const PREVIEW = [
+  { line: 4, symbol: 'AAPL', shares: 12, avg_cost: 101.5, currency: 'USD', account: 'TFSA', name: 'Pretend Apple Inc.', ok: true, problem: null },
+  { line: 5, symbol: 'SHOP', shares: 3, avg_cost: 90, currency: 'CAD', account: 'RRSP', name: 'Pretend Shop <b>Inc</b>', ok: true, problem: 'Check the symbol: is this the Toronto listing? If so, it should end in .TO.' },
+  { line: 6, symbol: 'XIU.TO', shares: 40, avg_cost: null, currency: 'CAD', account: 'RRSP', name: '', ok: true, problem: null },
+  { line: 7, symbol: 'BTC', shares: null, avg_cost: null, currency: null, account: '', name: 'Bitcoin', ok: false, problem: 'Only stocks and funds are followed, not "CRYPTOCURRENCY".' },
+  { line: 9, symbol: '', shares: null, avg_cost: null, currency: null, account: '', name: '', ok: false, problem: 'No ticker symbol on this line.' },
+];
+function holdings(method, p, body) {
+  const out = () => ({ holdings: [...held].sort((a, b) => (a.symbol < b.symbol ? -1 : 1)), updated_at: held[0]?.updated_at ?? null });
+  const blank = { shares: null, avg_cost: null, currency: null, account: '', name: '', note: '' };
+  if (p === '/import') {
+    if (!body.csv?.trim()) return [400, { error: 'There is nothing to read. Pick a CSV file or paste its text.' }];
+    const read = { columns: { symbol: 'Symbol', shares: 'Quantity', avg_cost: 'Book Value (Market)', currency: 'Market Price Currency', account: 'Account Type', name: 'Name', exchange: null }, rows: PREVIEW, importable: 3, skipped: 2 };
+    if (body.mode === 'preview') return read;
+    if (body.mode === 'replace') held = [];
+    for (const { line, ok, problem, ...h } of PREVIEW.filter((r) => r.ok)) {
+      held = held.filter((x) => x.symbol !== h.symbol || x.account !== h.account);
+      held.push({ id: heldId++, ...h, note: '', updated_at: ts(0) });
+    }
+    return { ...read, holdings: out().holdings };
+  }
+  const id = Number(p.slice(1));
+  if (method === 'GET') return out();
+  if (method === 'POST') {
+    if (!/^[A-Za-z][A-Za-z.-]*$/.test(body.symbol ?? '')) return [400, { error: 'That is not a stock symbol. Use a ticker like MSFT, or SHOP.TO for Toronto.' }];
+    const h = { ...blank, id: heldId++, ...body, symbol: body.symbol.toUpperCase(), updated_at: ts(0) };
+    held.push(h);
+    return h;
+  }
+  if (method === 'PATCH') return Object.assign(held.find((h) => h.id === id), body, { updated_at: ts(0) });
+  const n = held.length;
+  held = id ? held.filter((h) => h.id !== id) : [];
+  return id ? { ok: true } : { ok: true, deleted: n };
+}
+
 function trading(method, p, q, body) {
   let m;
+  if (/^\/holdings(\/|$)/.test(p)) return holdings(method, p.slice('/holdings'.length), body);
   if (p === '/summary') return summary();
   if (p === '/settings' && method === 'PUT') return Object.assign(settings, body);
   if (p === '/check' && method === 'POST') {

@@ -2,7 +2,7 @@
 import { esc } from './core.js';
 
 const SECTIONS = [
-  ['', 'Overview'], ['feed', 'Feed'], ['memory', 'Memory'], ['trades', 'Trades'],
+  ['', 'Overview'], ['holdings', 'My holdings'], ['feed', 'Feed'], ['memory', 'Memory'], ['trades', 'Trades'],
   ['playbook', 'Playbook'], ['spend', 'Spending'], ['sources', 'Sources'],
 ];
 // Detail screens light up the chip of the list they came from.
@@ -10,6 +10,7 @@ const PARENT = { check: 'feed', note: 'memory' };
 
 const SCREENS = {
   '': () => import('./trading/overview.js').then((m) => m.render),
+  holdings: () => import('./trading/holdings.js').then((m) => m.render),
   feed: () => import('./trading/feed.js').then((m) => m.renderFeed),
   check: () => import('./trading/check.js').then((m) => m.renderCheck),
   memory: () => import('./trading/memory.js').then((m) => m.renderMemory),

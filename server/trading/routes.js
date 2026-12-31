@@ -1,11 +1,12 @@
-// HTTP API for the Trade tab (contract in CLAUDE.md, "Trading API"). Read-only apart from settings, secrets and
-// "check now". Nothing here calls the AI or a data source except POST /check.
+// HTTP API for the Trade tab (contract in CLAUDE.md, "Trading API"). Read-only apart from settings, secrets,
+// Mel's holdings and "check now". Nothing here calls the AI or a data source except POST /check.
 import { tdb, tradingDbPath, rawDbPath, tradingSettings, saveTradingSettings, readRaw, currentPlaybook, plain } from './db.js';
 import { traderSpend, hasTraderCredentials } from './ai.js';
 import { signalSources } from './signals.js';
 import { marketClocks, potMarkets, historySource, cachedQuotes } from './market.js';
 import { BOOKS, bookOf, orderOut, getAccount, valuation } from './broker.js';
 import { getDoc, searchDocs, kindCounts } from './memory.js';
+import { holdingsOut, holdingsCount, saveHolding, changeHolding, deleteHolding, clearHoldings, importHoldings } from './holdings.js';
 import { listSecrets, setSecret, deleteSecret } from './secrets.js';
 import { startCheck, runningCheck } from './agent.js';
 import { nextCheckAt, fileBytes } from './scheduler.js';
@@ -85,7 +86,9 @@ async function summary() {
       skipped: count(`SELECT COUNT(*) AS n FROM checks WHERE status = 'skipped'`),
       notes: count(`SELECT COUNT(*) AS n FROM docs WHERE status = 'active'`),
       orders: count(`SELECT COUNT(*) AS n FROM orders WHERE status = 'filled'`),
+      holdings: holdingsCount(),
     },
+    attention: searchDocs({ kind: 'for_mel', limit: 5 }).docs.map(({ id, title, updated_at }) => ({ id, title, updated_at })),
     disk: { db_bytes: await fileBytes(tradingDbPath), raw_bytes: await fileBytes(rawDbPath) },
   };
 }
@@ -163,6 +166,20 @@ export function registerTradingRoutes(route, { HttpError, bad, notFound, reqId, 
     if (!found) throw notFound('Note');
     return found;
   });
+
+  route('GET', '/api/trading/holdings', holdingsOut);
+  route('POST', '/api/trading/holdings', ({ body }) => guard(() => saveHolding(obj(body))));
+  route('POST', '/api/trading/holdings/import', ({ body }) => guard(() => importHoldings(obj(body))));
+  route('PATCH', '/api/trading/holdings/:id', ({ params, body }) => guard(() => {
+    const holding = changeHolding(reqId(params.id, 'Holding'), obj(body));
+    if (!holding) throw notFound('Holding');
+    return holding;
+  }));
+  route('DELETE', '/api/trading/holdings/:id', ({ params }) => {
+    if (!deleteHolding(reqId(params.id, 'Holding'))) throw notFound('Holding');
+    return { ok: true };
+  });
+  route('DELETE', '/api/trading/holdings', () => ({ ok: true, deleted: clearHoldings() }));
 
   route('GET', '/api/trading/orders', ({ query }) => {
     const before = int(query.get('before'), Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER);

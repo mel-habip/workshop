@@ -61,6 +61,19 @@
 .t-table th:first-child, .t-table td:first-child { text-align: left; padding-left: 0; }
 .t-table td a { display: flex; align-items: center; min-height: 44px; font-weight: 700; color: var(--protein); }
 .t-stats .stat { display: block; min-height: 44px; }
+.t-stats .stat:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
+
+.t-foryou { padding-block: var(--s2) 0; }
+
+/* My holdings */
+.t-held { width: 100%; background: none; border-width: 0 0 1px; color: inherit; font: inherit; text-align: left; cursor: pointer; min-height: 44px; }
+.t-held .t-right { flex: none; text-align: right; font-size: 13px; }
+.t-held .t-right > span { display: block; }
+.t-form .wide { grid-column: 1 / -1; }
+.t-paste { min-height: 72px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+.t-file { display: flex; align-items: center; justify-content: center; position: relative; }
+.t-file input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.t-file:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Lists */
 .t-listcard { padding: 0 var(--s3); }

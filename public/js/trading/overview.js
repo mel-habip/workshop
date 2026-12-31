@@ -1,6 +1,6 @@
 // Overview: is it running, how is the paper account doing, what happened last. Refreshes every 30 s while on screen.
 import { api, esc, $, $$, toast, attempt, confirmSheet } from '../core.js';
-import { load, parseTs, when, money, cost, pct, tone, count, shares, bytes, dot, headlineOf, statBox, BOOKS, CUR, POT, cash, isReview, checkHref, PROFESSOR_TAG } from './common.js';
+import { load, parseTs, when, day, money, cost, pct, tone, count, shares, bytes, dot, headlineOf, statBox, BOOKS, CUR, POT, cash, isReview, checkHref, PROFESSOR_TAG } from './common.js';
 import { equityChart } from './chart.js';
 import { openBotSettings } from './botsettings.js';
 
@@ -51,12 +51,14 @@ export async function render(body) {
         </button>
       </div>
       ${statusCard(s, on, overBudget)}
+      ${forYouCard(s.attention ?? [])}
       ${potsCard(s, points)}
-      ${holdingsCard(s)}
+      ${positionsCard(s)}
       ${chartCard(s, points)}
       ${lastCard(s.last_check)}
       ${spendCard(s.spend)}
       <div class="stats t-stats">
+        ${statBox(s.counts.holdings ?? 0, 'my holdings', '#trade/holdings')}
         ${statBox(`v${s.playbook?.version ?? '-'}`, 'playbook', '#trade/playbook')}
         ${statBox(s.counts.checks, 'checks', '#trade/feed')}
         ${statBox(s.counts.notes, 'memory notes', '#trade/memory')}
@@ -186,14 +188,24 @@ function potsCard(s, points) {
   return `<div class="t-pots">${s.accounts.map((a) => potColumn(a, s, points[a.book] ?? [])).join('')}</div>`;
 }
 
-function holdingsCard(s) {
+/** Notes the bot flagged for Mel, mostly about the real holdings. */
+function forYouCard(notes) {
+  if (!notes.length) return '';
+  return `
+    <section class="card t-foryou">
+      <h2 class="subtitle">For you</h2>
+      ${notes.map((n) => `<a class="list-item t-item" href="#trade/note/${esc(n.id)}"><span class="grow"><span class="t-clamp">${esc(n.title)}</span></span><span class="muted small">${esc(day(n.updated_at))} &#8250;</span></a>`).join('')}
+    </section>`;
+}
+
+function positionsCard(s) {
   const held = (s.accounts ?? []).filter((a) => a.positions.length);
   if (!s.accounts) return '';
-  if (!held.length) return '<section class="card"><p class="muted small">No holdings yet: both pots are all cash.</p></section>';
+  if (!held.length) return '<section class="card"><p class="muted small">No paper positions yet: both pots are all cash.</p></section>';
   return `
     <section class="card t-holdings">
       <table class="t-table num">
-        <thead><tr><th>Holding</th><th>Shares</th><th>Value</th><th>Gain/loss</th></tr></thead>
+        <thead><tr><th>Paper position</th><th>Shares</th><th>Value</th><th>Gain/loss</th></tr></thead>
         ${held.map((a) => `<tbody>
           <tr class="t-group"><th colspan="4">${esc(POT[a.book])} · ${esc(a.currency)}${a.priced_at ? `, prices from ${esc(when(a.priced_at))}` : ''}</th></tr>
           ${a.positions.map((p) => `<tr><td><a href="#trade/trades">${esc(p.symbol)}</a></td><td>${esc(shares(p.shares))}</td><td>${esc(cash(p.value, a.book))}</td><td class="${tone(p.pnl_pct)}">${esc(pct(p.pnl_pct, 1))}</td></tr>`).join('')}
