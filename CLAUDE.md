@@ -210,6 +210,11 @@ install.bat, update.bat Windows installer / updater (scripts/*.ps1)
 - 2026-12-31: My holdings with CSV import, and end-of-day trading for the `cad` pot. `node scripts/test-trading.mjs` 92 checks. Three fake
   evenings on a scratch server: orders placed during a session filled at the next day's open. CSV reader tried on made-up Wealthsimple-
   and IBKR-style files only. **Never exercised:** a real broker export, the bar publishing time, how Haiku handles pending orders and holdings.
+- 2026-12-31: Interactive Brokers price source and the `delayed` mode. `node scripts/test-ibkr.mjs` 28 checks against a stand-in gateway
+  written from IBKR's published message formats (protobuf, gateway 10.50.1+), so they prove little. `ibkr-setup.sh` ran in a Fedora 45
+  userland under WSL with stand-ins for dnf and systemctl, up to the gateway's login form. **Never exercised:** a real login, any real
+  IBKR price, whether delayed Toronto prices arrive without a subscription, whether the paper login skips two-factor approval, the weekly
+  restart, SELinux enforcing, memory use on the laptop (about 350 MB at the login form).
 - Ideas not built: habit tracker (Mel has to decide what it tracks), backups that leave the laptop.
 
 ## Notifications
@@ -601,7 +606,7 @@ Rules that must hold:
 - **Two pots that never mix** (Mel, 2026-12-30): `usd` (5,000 USD, NYSE/NASDAQ, index fund SPY) and `cad` (5,000 CAD, TSX, symbols end
   in `.TO`, index fund XIU.TO), `BOOKS` / `bookOf(symbol)` in `broker.js`. No currency conversion and no combined total anywhere, screens
   included. No broker fees.
-- **A pot's pricing is `live` or `daily`.** `usd` is live (Finnhub). No free feed gives live Toronto prices, so `cad` is `daily` (Mel,
+- **A pot's pricing is `live`, `delayed` or `daily`.** `usd` is live (Finnhub). No free feed gives live Toronto prices, so `cad` is `daily` (Mel,
   2026-12-31): end-of-day bars from Alpha Vantage (`SHOP.TO` is their `SHOP.TRT`; free key, 25 lookups a day, we use 22, one symbol each).
   `daily.js` fetches them on trading-day evenings (18:00-23:00 New York, and 08:30 next morning) for the index fund, positions, pending
   orders, the watchlist and My holdings, in that order. In a daily pot an order is accepted at any hour as `pending` and fills at the open
@@ -627,14 +632,24 @@ Rules that must hold:
 - **My holdings** (`holdings.js`, table `holdings`): Mel's real positions at real brokers, typed in or imported from a CSV with a preview.
   Information only: the worker follows them first and saves notes of kind `for_mel` when something deserves attention; they never touch the
   paper pots and nothing can trade them. Personal data: laptop only, no account numbers kept, never in the repository or a test fixture.
-  No broker is connected: Wealthsimple has no official API (do not use the unofficial ones), and Interactive Brokers was looked at and
-  left out for now (daily manual login or a heavy automated gateway; its data terms on AI use are unclear).
+  No broker supplies them: Wealthsimple has no official API (do not use the unofficial ones), and the Interactive Brokers connection below
+  is prices only, on the paper login, which cannot see real positions.
+- **Interactive Brokers, prices only** (Mel, 2026-12-31, knowing the downsides: heavy for the laptop, login automation not supported by IBKR,
+  IBKR's data terms on AI use unclear). `ibkr.js` is a hand-written client for a local IB Gateway (127.0.0.1, `IBKR_PORT`, default 4002,
+  `0` = off) that can send a closed list of 8 messages, none for orders or accounts, and hangs up on an account that does not look like a
+  paper one. **Never add an order or account message to it, and never store a live IBKR login.** `ibkr-source.js` keeps the connection and
+  decides what Toronto data arrives; the `cad` pot follows it: `live`, or `delayed` (Mel takes no TSX subscription: an order placed while
+  Toronto is open waits and fills at the first delayed price stamped at or after its placement, `delayed.js`; with no such price by 30
+  minutes after the close it moves to the daily rule), else `daily` as above. Orders keep the rule they were placed under. It never asks
+  for a snapshot (IBKR bills those). On the laptop it is opt-in: `sudo bash scripts/ibkr-setup.sh` (`--login`, `--undo`) installs IB Gateway,
+  IBC and Xvfb as their own service and user, with the paper login in `/etc/mels-ibkr` (mode 600, outside `data/`, unreadable to the app
+  and the reader account). Not part of `install.sh` or updates.
 
 Files: `db.js` (schema, settings, raw store, playbook versions), `market.js` (NYSE and TSX calendars, quote and history providers),
 `broker.js` (paper account, two pots), `signals.js` (crowd signals; the terms of each source are at the top of the file) and
-`signal-tools.js` (the worker's tools for them, 6 uses a check), `daily.js` (the evening run for a daily pot), `holdings.js` (My holdings, CSV reader), `memory.js` (free-form notes with revisions, FTS5 search), `secrets.js`, `ai.js` (`askTrader`, prices,
+`signal-tools.js` (the worker's tools for them, 6 uses a check), `daily.js` (the evening run for a daily pot), `ibkr.js`, `ibkr-source.js`, `delayed.js` (Interactive Brokers prices), `holdings.js` (My holdings, CSV reader), `memory.js` (free-form notes with revisions, FTS5 search), `secrets.js`, `ai.js` (`askTrader`, prices,
 budget), `agent.js` (one check: prompt, tools, event log), `scheduler.js` (the loop), `routes.js` (API), `playbook-seed.md` (version 1).
-Client: `public/js/trading.js` + `public/js/trading/`, `public/css/trading.css`. Tests: `node scripts/test-trading.mjs`, `node scripts/test-signals.mjs`.
+Client: `public/js/trading.js` + `public/js/trading/`, `public/css/trading.css`. Tests: `node scripts/test-trading.mjs`, `node scripts/test-signals.mjs`, `node scripts/test-ibkr.mjs`; `node scripts/ibkr-probe.mjs` asks a running gateway for Toronto prices and says what works.
 
 Settings (`state.settings` in trading.db): `enabled` (false until Mel starts it), `interval_min` 15 (10-60), `budget_month` 40,
 `searches_per_day` 40, `starting_cash_usd` 5000, `starting_cash_cad` 5000, `benchmark_usd` "SPY", `benchmark_cad` "XIU.TO", `fee_per_order` 0,
@@ -646,7 +661,7 @@ Timestamps are UTC `YYYY-MM-DD HH:MM:SS` like the rest of the app.
 
 ### Trading API (all under `/api/trading`)
 - `GET /summary` -> `{ settings, status: { enabled, running, mode (`trade` when at least one pot has an open market and a price source), markets: { us: clock, tsx: clock }, any_open, next_check_at,
-  ai_ready, price_sources: { usd: source, cad: source } (each with `pricing`), daily: { last_run_at, last_bar_date, used_today, budget_per_day } | null, history_source: source, signals: [{ name, label, ready, note }] }, accounts: [pot] | null
+  ai_ready, price_sources: { usd: source, cad: source } (each with `pricing`), daily: { last_run_at, last_bar_date, used_today, budget_per_day } | null, ibkr: { connected, port, data: live | delayed | none, note, last_ok_at }, history_source: source, signals: [{ name, label, ready, note }] }, accounts: [pot] | null
   (always `usd` then `cad`), spend: { month, cost_usd, budget_usd, calls, searches, today_cost_usd, today_searches, avg_check_usd, projected_usd },
   last_check: check | null (the worker's last one, never a review), playbook: { version, created_at, author, change_note }, counts: { checks, errors, skipped, notes, orders },
   disk: { db_bytes, raw_bytes } }`. Reads the database only (cached prices); never calls the AI or a data source.
